@@ -1,0 +1,49 @@
+[
+  {
+    "list": [
+      {
+        "security_id": "258315.SH",
+        "sec_short_name": "25枣庄01",
+        "sec_full_name": "鲁南发展投资控股(枣庄)集团有限公司2025年面向专业投资者非公开发行公司债券(第一期)",
+        "issuer_name": "鲁南发展投资控股(枣庄)集团有限公司",
+        "society_code": "91370400MA3QPALU9G",
+        "inte_start_date": "2025-04-23",
+        "actu_end_date": "2030-04-23",
+        "list_date": "2025-05-06",
+        "iss_coup_rate": 2.96,
+        "new_coup_rate": 2.96,
+        "actu_iss_amut": 30000.0,
+        "new_size": 30000.0,
+        "ref_yield": null,
+        "bond_issue_tenor": "5.000000Y",
+        "bond_matu_struct": "5Y",
+        "remaining_tenor": "3.35Y",
+        "bond_type": 5,
+        "bond_type_desc": "公司债券",
+        "bond_status": "存续中"
+      },
+      {
+        "security_id": "280614.SH",
+        "sec_short_name": "25枣庄02",
+        "sec_full_name": "鲁南发展投资控股(枣庄)集团有限公司2025年面向专业投资者非公开发行公司债券(第二期)",
+        "issuer_name": "鲁南发展投资控股(枣庄)集团有限公司",
+        "society_code": "91370400MA3QPALU9G",
+        "inte_start_date": "2025-11-03",
+        "actu_end_date": "2027-11-03",
+        "list_date": "2025-11-06",
+        "iss_coup_rate": 2.48,
+        "new_coup_rate": 2.48,
+        "actu_iss_amut": 50000.0,
+        "new_size": 50000.0,
+        "ref_yield": null,
+        "bond_issue_tenor": "2.000000Y",
+        "bond_matu_struct": "2Y",
+        "remaining_tenor": "320D",
+        "bond_type": 5,
+        "bond_type_desc": "公司债券",
+        "bond_status": "存续中"
+      }
+    ],
+    "max_offset": 612916
+  }
+]

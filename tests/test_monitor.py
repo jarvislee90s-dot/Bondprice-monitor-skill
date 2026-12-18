@@ -18,9 +18,10 @@ from bondmon.monitor import (
 def test_parse_rule_coverage_and_suspicious():
     r1 = parse_rule("bond:102480384.IB trade_yield > 3.50")
     assert r1.metric in TRADE_METRICS
-    assert required_coverage(r1.metric) == {"interbank_spot"}
-    assert required_coverage("trade_net_price") == {"interbank_spot", "exchange_daily"}
-    assert required_coverage("cb_yield") == {"interbank_spot", "exchange_daily", "none"}
+    assert required_coverage(r1.metric) == {"interbank_spot", "platform_mcp"}
+    assert required_coverage("trade_net_price") == {"interbank_spot", "exchange_daily", "platform_mcp"}
+    assert required_coverage("cb_yield") == {"interbank_spot", "exchange_daily", "none", "platform_mcp"}
+    assert required_coverage("spread_gov_bp") == {"interbank_spot", "exchange_daily", "none", "platform_mcp"}
 
     r2 = parse_rule("bond:258315.SH cb_yield >= 240")
     assert threshold_suspicious(r2) is not None
@@ -54,3 +55,26 @@ def test_evaluate_missing_and_dedup_state_machine(tmp_path):
     store = StateStore(tmp_path)
     store.save("鲁南净价监控", st3)
     assert store.load("鲁南净价监控") == st3
+
+
+def test_spread_metrics_and_outlier_passthrough():
+    for m in ("spread_gov_bp", "spread_cdb_bp", "excess_spread_bp"):
+        r = parse_rule(f"bond:102480384.IB {m} > 200")
+        assert threshold_suspicious(r) is None
+    bad_spread = parse_rule("bond:102480384.IB spread_gov_bp > 6000")
+    assert threshold_suspicious(bad_spread) is not None
+
+    r_trade = parse_rule("bond:258315.SH trade_yield > 3.0")
+    snap_out = {
+        "258315.SH": Snapshot(
+            "258315.SH",
+            "25枣庄01",
+            {"trade_yield": 6.5, "_is_outlier": True, "_outlier_note": "疑似离群成交（偏离中债估值 350.0 bp），建议逐笔核实"},  # type: ignore[dict-item]
+            {"trade": "platform_mcp"},
+            "2026-12-18",
+        )
+    }
+    ev = evaluate([r_trade], snap_out, {})
+    assert ev[0]["status"] == "triggered"
+    assert ev[0]["is_outlier"] is True
+    assert "350.0 bp" in ev[0]["outlier_note"]

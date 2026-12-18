@@ -19,3 +19,4 @@ def test_trade_coverage_levels_and_cache():
     assert trade_coverage(BondRef("188000.SH", "测试公募"), pub, cache) == "exchange_daily"
     assert trade_coverage(BondRef("258315.SH", "25枣庄01"), pub, cache) == "none"
     assert cache["258315.SH"] == "none"
+    assert trade_coverage(BondRef("258315.SH", "25枣庄01"), None, source_mode="platform_mcp") == "platform_mcp"

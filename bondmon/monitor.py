@@ -10,10 +10,11 @@ from typing import Any
 
 from bondmon.models import Snapshot
 
-YIELD_METRICS = {"cb_yield", "cs_yield", "spider_yield", "trade_yield"}
-PRICE_METRICS = {"cb_net_price", "cs_net_price", "spider_net_price", "trade_net_price"}
+YIELD_METRICS = {"cb_yield", "cs_yield", "spider_yield", "cfets_yield", "trade_yield"}
+PRICE_METRICS = {"cb_net_price", "cs_net_price", "spider_net_price", "cfets_net_price", "trade_net_price"}
+SPREAD_METRICS = {"spread_gov_bp", "spread_cdb_bp", "excess_spread_bp"}
 TRADE_METRICS = {"trade_yield", "trade_net_price", "dev_cb_bp"}
-METRICS = YIELD_METRICS | PRICE_METRICS | {"dev_cb_bp"}
+METRICS = YIELD_METRICS | PRICE_METRICS | SPREAD_METRICS | {"dev_cb_bp"}
 OPS = {
     ">": lambda a, b: a > b,
     ">=": lambda a, b: a >= b,
@@ -39,10 +40,10 @@ class Rule:
 
 def required_coverage(metric: str) -> set[str]:
     if metric in ("trade_yield", "dev_cb_bp"):
-        return {"interbank_spot"}
+        return {"interbank_spot", "platform_mcp"}
     if metric == "trade_net_price":
-        return {"interbank_spot", "exchange_daily"}
-    return {"interbank_spot", "exchange_daily", "none"}
+        return {"interbank_spot", "exchange_daily", "platform_mcp"}
+    return {"interbank_spot", "exchange_daily", "none", "platform_mcp"}
 
 
 def parse_rule(text: str) -> Rule:
@@ -62,6 +63,8 @@ def threshold_suspicious(rule: Rule) -> str | None:
         return f"收益率阈值 {rule.threshold}% 超出常规区间 (0, 30]"
     if rule.metric in PRICE_METRICS and (rule.threshold < 30 or rule.threshold > 200):
         return f"净价阈值 {rule.threshold} 元超出常规区间 [30, 200]"
+    if rule.metric in SPREAD_METRICS and (rule.threshold < -500 or rule.threshold > 5000):
+        return f"利差阈值 {rule.threshold} BP 超出常规区间 [-500, 5000]"
     return None
 
 
@@ -91,12 +94,15 @@ def evaluate(
                 continue
             val = snap.values.get(r.metric)
             src = ",".join(f"{k}:{v}" for k, v in sorted(snap.source.items())) or "none"
+            is_outlier = bool(snap.values.get("_is_outlier", False))
+            outlier_note = str(snap.values.get("_outlier_note") or "")
             if val is None:
                 reason = "当日无成交" if r.metric in TRADE_METRICS else f"指标 {r.metric} 为空"
                 out.append({
                     "rule_id": r.rule_id, "security_id": sid, "metric": r.metric,
                     "value": None, "threshold": r.threshold, "op": r.op,
                     "status": "missing", "reason": reason, "source": src, "data_time": snap.data_time,
+                    "is_outlier": is_outlier, "outlier_note": outlier_note,
                 })
                 continue
             hit = OPS[r.op](val, r.threshold)
@@ -105,6 +111,7 @@ def evaluate(
                 "value": val, "threshold": r.threshold, "op": r.op,
                 "status": "triggered" if hit else "normal",
                 "reason": "", "source": src, "data_time": snap.data_time,
+                "is_outlier": is_outlier, "outlier_note": outlier_note,
             })
     return out
 

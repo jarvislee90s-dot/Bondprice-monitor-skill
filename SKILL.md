@@ -1,18 +1,29 @@
 ---
 name: bondprice-monitor
-description: 债券估值取数、价格成交量看板与定时阈值监控技能。当用户提到查询债券/发行人估值走势、公开成交叠加看板，或设置/执行债券收益率与净价定时监控提醒时触发。
+description: 债券估值取数、价格成交量看板、信用利差与定时阈值监控技能。当用户提到查询债券/发行人估值走势、利差、公开/平台成交叠加看板，或设置/执行债券收益率与净价定时监控提醒时触发。
 ---
 
 # Bondprice-monitor 对话协议
 
 所有取数、覆盖判定、计算、规则判断与渲染均由 `python -m bondmon` 完成；本技能只负责自然语言意图识别、批量提问引导与参数映射。
 
+## 0. 环境自动路由（DMaster 云端 vs 本地）
+
+- **DMaster 云端模式**：若当前对话已挂载 DM 平台原生 MCP 工具（可见 `bond_market_data_date`、`bond_realtime_quote`、`bond_valuation`、`bond_yield_spread_data`、`bond_outstanding_bonds`），自动走云端模式：
+  1. 先调用平台原生 MCP 拉取全量数据并按 `--ingest` Schema 落盘至 `state/ingest/<run_id>.json`；
+  2. 随后将 `--ingest state/ingest/<run_id>.json` 传给 `bondmon precheck` / `bondmon fetch` / `bondmon monitor`，无需本地 AppKey。
+  3. **平台成交口径 3 项约定**：
+     - 含权债口径对齐：`--basis ytm` 取 `closing_ytm`，`--basis yte`/`recommend` 取 `closing_yte` 或 `yield`；
+     - `tkn_trade_num`/`gvn_trade_num`/`trd_trade_num` 仅经纪商（`source=1`）有，且平台接口不返回成交金额；
+     - 偏离中债估值超 `300 bp` 或净价偏离超 `5 元` 自动标注 `is_outlier=True`（不剔除），提醒逐笔核实。
+- **本地模式**：未挂载平台原生 MCP 时，不传 `--ingest`，由 `bondmon` 自动走 DM PythonAPI + 外部 MCP（含 `bond_yield_spread_data` 信用利差）+ `akshare` 公开成交补充。
+
 ## 1. 意图识别
 
 - 提示词包含“每天 / 定时 / 监控 / 提醒 / 预警 / 越线”→ **定时模式（schedule）**。
 - 否则 → **一次性模式（once）**。
 
-## 2. 凭据缺失兜底（仅在环境变量与 `.env` 均缺失时触发）
+## 2. 凭据缺失兜底（仅本地模式环境变量与 `.env` 均缺失时触发）
 
 若 CLI 返回退出码 `3`：
 1. 调用提问工具明示风险并让用户选择：
@@ -32,16 +43,16 @@ description: 债券估值取数、价格成交量看板与定时阈值监控技�
 若新建配置，使用提问工具一次性批量询问以下 4 项（时间区间每次必问）：
 1. **时间区间**：`1m`（近1个月）/ `3m`（近3个月）/ `6m`（近6个月）/ `1y`（近1年）/ 自定义起止日期
 2. **估值源与口径**：`cb`（中债）/ `cs`（中证）/ `spider`（上清所）/ `cfets`（CFETS）+ `recommend`（推荐）/ `ytm`（到期）/ `yte`（行权）
-3. **是否叠加公开成交**：`on`（叠加，尽力而为）/ `off`（仅估值）
-4. **产物形态**（多选）：`csv`、`json`、`html`（交互看板，可导出PNG）、`md`（分析摘要）、`xlsx`（Excel）
+3. **是否叠加成交**：`on`（叠加，云端走全来源/本地尽力而为）/ `off`（仅估值+利差）
+4. **产物形态**（多选）：`csv`、`json`、`html`（交互看板，可导出PNG）、`md`（分析摘要）、`xlsx`（Excel，含分来源成交明细 Sheet）
 
-执行：`python -m bondmon fetch --bonds ... --issuers ... --lookback ... --valuations ... --basis ... --trade-overlay ... --outputs ...`
+执行：`python -m bondmon fetch --bonds ... --issuers ... --lookback ... --valuations ... --basis ... --trade-overlay ... --outputs ... [--ingest ...]`
 
 ## 5. 定时监控模式（schedule）先消歧再布置
 
-1. **预检**：先调用 `python -m bondmon precheck --bonds ... --issuers ... --rules "..."`。
-2. **消歧**：若退出码为 `2`（含标的多候选、未找到、阈值可疑、或成交类指标 `no_permission`），把 `ambiguities` 合并为**一次**提问工具批量选择消除，并重新运行 `precheck`，直到返回 `ok: true`。若目标券无成交数据覆盖，提示用户改用估值指标或更换标的，**禁止保存模板**。
-3. **布置前数据覆盖提醒（必须以表格形式向用户确认）**：根据 `precheck` 返回的 `data_availability`，在确认布置前用表格向用户明示提取数据类型与预计暂缺项（例如：“您提取数据类型包括……，其中……预计暂缺，因为……”）：
+1. **预检**：先调用 `python -m bondmon precheck --bonds ... --issuers ... --rules "..." [--ingest ... | --source-mode platform_mcp]`。
+2. **消歧**：若退出码为 `2`（含标的多候选、未找到、阈值可疑、或成交类指标 `no_permission`），把 `ambiguities` 合并为**一次**提问工具批量选择消除，并重新运行 `precheck`，直到返回 `ok: true`。若目标券无成交数据覆盖（仅本地模式非 `platform_mcp` 时发生），提示用户改用估值/利差指标（`cb_yield`/`cb_net_price`/`spread_gov_bp` 等）或更换标的，**禁止保存模板**。
+3. **布置前数据覆盖提醒（必须以表格形式向用户确认）**：根据 `precheck` 返回的 `data_availability`，在确认布置前用表格向用户明示提取数据类型与预计暂缺项（覆盖等级含 `platform_mcp`、`interbank_spot`、`exchange_daily`、`none`）：
    | 标的 | 覆盖等级 | 可提取数据类型 | 预计暂缺数据类型 | 原因与不缺的条件 |
    |---|---|---|---|---|
 4. **确认监控选项**（一次批量提问）：
@@ -53,15 +64,18 @@ description: 债券估值取数、价格成交量看板与定时阈值监控技�
 
 ## 6. 定时触发运行
 
-直接运行 `python -m bondmon monitor --profile <模板名>`。**全程不提问**；若出现异常或当日无成交，直接输出“需人工确认（原因）”或“当日无成交”，标为数据缺失。
+直接运行 `python -m bondmon monitor --profile <模板名> [--ingest ...]`。**全程不提问**；若出现异常或当日无成交，直接输出“需人工确认（原因）”或“当日无成交”，标为数据缺失。
 
-## 7. 自然语言 → CLI 参数对照
+## 7. 监控指标与自然语言对照
+
+- **估值与利差指标（全覆盖等级放行）**：`cb_yield`、`cb_net_price`、`cs_yield`、`cs_net_price`、`spider_yield`、`spider_net_price`、`cfets_yield`、`cfets_net_price`、`spread_gov_bp`（国债利差）、`spread_cdb_bp`（国开利差）、`excess_spread_bp`（超额利差）。
+- **成交指标（需对应成交覆盖）**：`trade_yield`、`dev_cb_bp`（`interbank_spot` 或 `platform_mcp`）、`trade_net_price`（`interbank_spot`、`exchange_daily` 或 `platform_mcp`）。
 
 | 自然语言 | CLI 参数 |
 |---|---|
 | “25枣庄01” / “258315.SH” | `--bonds` |
 | “鲁南发展名下的债” | `--issuers` |
 | “近三个月” / “今年以来” | `--lookback 3m` / `--start YYYY-01-01` |
-| “看中债和中证估值、行权口径” | `--valuations cb,cs --basis yte` |
-| “叠加公开成交” / “只看估值” | `--trade-overlay on` / `--trade-overlay off` |
+| “看中债和CFETS估值、行权口径” | `--valuations cb,cfets --basis yte` |
+| “国债利差高于 150bp 提醒” | `--rules "bond:... spread_gov_bp > 150"` |
 | “中债估值净价低于100提醒” | `--rules "bond:... cb_net_price < 100"` |

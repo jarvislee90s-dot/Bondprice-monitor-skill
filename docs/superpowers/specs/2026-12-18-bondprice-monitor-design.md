@@ -53,6 +53,16 @@
 2. **价源覆盖边界**：`date` 接口价源仅含市场报价（经纪商）及上交所、上固收、深交所，不含银行间 CFETS 非经纪成交。
 3. **报价粒度**：`realtime-quote` 仅提供汇总后的最优买/卖报价及最新成交，不提供分经纪商报价明细表。
 
+### 2.4 凭据读取
+
+- **变量名**：`INNO_APP_KEY` 与 `INNO_APP_SECRET`（与 Python SDK 默认环境变量一致）；MCP 兜底复用同一对值作为请求头 `x-app-key` 与 `x-app-secret`。
+- **读取顺序**（优先级由高到低）：
+  1. **进程环境变量**：DM 云端自动注入时走此路径；
+  2. **项目根目录 `.env`**：本地开发使用 `python-dotenv` 加载，**不覆盖**已存在的进程环境变量；
+  3. **CLI 参数**：`--app-key` / `--app-secret`，仅在前两者均未提供时使用。
+- **缺失处理**：三处均未获取到有效凭据时立即报错退出，提示上述三种配置方式，**严禁在日志或报错中回显任何密钥值**。
+- **安全约束**：`.env` 与 `.env.*` 已加入 `.gitignore`，仓库仅提交 `.env.example`。
+
 ---
 
 ## 3. 整体架构（薄 SKILL.md + Python CLI）
@@ -64,11 +74,12 @@ E:\LLMproject\Github\Bondprice-monitor\
 ├── SKILL.md                  # 对话协议：意图识别 → 批量提问 → 参数映射 → CLI 调用
 ├── README.md                 # 参数表 / 自然语言对照 / 提示词案例 / 产物样例
 ├── .gitignore
+├── .env.example              # 凭据环境变量模板（不含真实密钥）
 ├── bondmon/
 │   ├── __init__.py
 │   ├── __main__.py
 │   ├── cli.py                # 入口：python -m bondmon <resolve|fetch|analyze|render|monitor|profile>
-│   ├── config.py             # 凭据读取（环境变量 INNO_APP_KEY/INNO_APP_SECRET，可选 --key-file），严禁打印凭据
+│   ├── config.py             # 凭据读取：进程环境变量 > 项目根 .env（python-dotenv，不覆盖已有环境变量）> CLI --app-key/--app-secret；严禁打印凭据
 │   ├── sources/
 │   │   ├── api.py            # PythonAPI 封装：自动分批（5 只 / 200 只）、按跨度切窗、指数退避重试
 │   │   └── mcp.py            # MCP 兜底客户端：bond_valuation / bond_outstanding_bonds / bond_basic_info
@@ -110,6 +121,7 @@ E:\LLMproject\Github\Bondprice-monitor\
 | `--quiet-mode` | `line`,`summary` | “没触发就只回一行” |
 | `--alert-chart` | `on`,`off` | “告警时附带走势图” |
 | `--mode` | `once`,`schedule` | 由用户意图自动判断 |
+| `--app-key` / `--app-secret` | 仅在环境变量和 `.env` 都没有时使用 | 一般无需用户提供 |
 
 ---
 
@@ -168,16 +180,14 @@ E:\LLMproject\Github\Bondprice-monitor\
 
 运行完成后，询问用户是否将本次配置保存为模板。若用户在原始话语中明确要求“按哪次操作作为模板”，则直接保存。
 
-### 6.4 定时监控模式（schedule）引导与运行
+### 6.4 定时监控模式（schedule）先消歧再布置
 
-1. **首次配置**：解析自然语言中的规则后，一次性批量提问确认：
-   - 解析出的规则明细是否准确；
-   - 是否开启去重（`dedup`: `on` 仅首次触发和恢复正常时提醒 / `off` 每次触发都提醒）；
-   - 无触发时的输出模式（`line` 单行心跳 / `summary` 全量快照）；
-   - 告警时是否附带迷你走势图（`alert_chart`: `on`/`off`）；
-   - 附加产物形式（`md` / `html` / `csv` / `json` / `xlsx`）。
-2. **固化与提示词输出**：保存为 `profiles/<name>.json`，并向用户输出一句可复制使用的固定定时任务提示词，例如：`运行 Bondprice-monitor 模板 鲁南净价监控`。
-3. **定时触发运行**：直接加载对应模板执行。**仅当遇到歧义时**（例如发行人或债券简称匹配到多个候选、模板缺失必填字段）才允许调用提问工具；正常情况全程零提问自动跑完。
+1. **首次配置与预检（dry-run）**：
+   - 解析自然语言中的规则后，先执行**预检**：解析全部标的（债券简称/代码 → 唯一 `security_id`；主体名 → 唯一发行人全称 + 统一社会信用代码），校验规则语法、指标名与阈值单位（收益率 `%` / 净价 元），并对每个标的实测一次 `realtime-quote` 与估值接口，确认具备数据权限。
+   - 若发现任何歧义或问题（多候选、无匹配、无权限、无数据、阈值单位可疑如收益率写成 `240`），合并为**一次**提问工具批量选择来消除；消除后重新预检，直到**零歧义**。
+   - 同步通过提问工具批量确认：是否开启去重（`dedup`: `on` / `off`）、无触发输出（`line` / `summary`）、告警附图（`alert_chart`: `on` / `off`）及附加产物形式（`md` / `html` / `csv` / `json` / `xlsx`）。
+2. **固化与提示词输出**：**只有预检零歧义才允许保存模板**为 `profiles/<name>.json`。模板中保存解析后的唯一标识（`security_id`、发行人全称 + 统一社会信用代码），不存原始模糊名称；随后向用户输出一句可复制使用的固定定时任务提示词，例如：`运行 Bondprice-monitor 模板 鲁南净价监控`。
+3. **定时触发运行**：直接加载对应模板执行，**完全不提问**。若运行时出现新的异常（例如债券到期、主体名下债为空、接口无权限），不挂起等待，而是输出“需人工确认（原因）”并标记为数据缺失，**严禁**归类为“无触发”。
 
 ### 6.5 模板 Schema（`profiles/<name>.json`）
 
@@ -190,8 +200,12 @@ E:\LLMproject\Github\Bondprice-monitor\
   "created_at": "2026-12-18T14:10:00+08:00",
   "last_used_at": "2026-12-18T14:10:00+08:00",
   "targets": {
-    "bonds": ["258315.SH"],
-    "issuers": ["鲁南发展投资控股(枣庄)集团有限公司"]
+    "bonds": [
+      { "security_id": "258315.SH", "sec_short_name": "25枣庄01" }
+    ],
+    "issuers": [
+      { "name": "鲁南发展投资控股(枣庄)集团有限公司", "society_code": "91370400MA3C000000" }
+    ]
   },
   "window": { "lookback": "3m", "start": null, "end": null },
   "price_sources": ["broker", "sse", "szse"],
@@ -233,7 +247,7 @@ E:\LLMproject\Github\Bondprice-monitor\
 
 ## 8. 错误处理与容错边界
 
-1. **凭据缺失**：未检测到 `INNO_APP_KEY` / `INNO_APP_SECRET`（且未传 `--key-file`）时立即报错退出，错误信息不回显任何密钥内容。
+1. **凭据缺失**：未检测到 `INNO_APP_KEY` / `INNO_APP_SECRET`（且未传 `--app-key` / `--app-secret`）时立即报错退出，错误信息不回显任何密钥内容。
 2. **API 限流或权限不足**：估值与主体名下债自动切换至 MCP 兜底；无 MCP 兜底的接口（如 `date`、`bars`、`realtime-quote`）如实标记该券为“数据缺失”，不静默跳过。
 3. **分批请求失败**：单次 5 只（行情）或 200 只（实时/估值）分批调用中任一批次失败，在运行回执中明确列出失败批次及原因，不静默丢弃。
 4. **溯源标记**：所有输出表格、JSON 与告警卡片均强制携带 `source`（`api` / `mcp`）和 `data_time`。

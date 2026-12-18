@@ -5,3 +5,4 @@ gmssl>=3.2.0
 python-dotenv>=1.0.0
 openpyxl>=3.1.0
 pytest>=8.0.0
+akshare>=1.20.0

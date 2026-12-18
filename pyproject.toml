@@ -13,6 +13,7 @@ dependencies = [
     "gmssl>=3.2.0",
     "python-dotenv>=1.0.0",
     "openpyxl>=3.1.0",
+    "akshare>=1.20.0",
 ]
 
 [tool.pytest.ini_options]

@@ -1,447 +1,89 @@
-# Bondprice-monitor Implementation Plan
+# Bondprice-monitor Implementation Plan (v2)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 从 `bond-observatory` 提炼“债券取数 + 价格成交量看板 + 阈值监控”为一个运行在 DM 云端的 Skill（`SKILL.md` + `bondmon` Python CLI），以 DM PythonAPI 为主力、DM 远程 MCP 为兜底，支持一次性分析与先消歧再布置的定时监控。
+**Goal:** 从 `bond-observatory` 提炼“债券取数 + 价格成交量看板 + 阈值监控”为一个运行在 DM 云端的 Skill（`SKILL.md` + `bondmon` Python CLI），以 DM PythonAPI 估值为核心、DM 远程 MCP 为兜底、`akshare` 公开成交数据为补充，支持一次性分析与先消歧再布置的定时监控。
 
-**Architecture:** 对话层（`SKILL.md`）负责自然语言意图识别、批量选项引导（`ask_question`）与参数映射；计算层（`bondmon` Python CLI）承担全部凭据加载、分批切窗、MCP 兜底、指标计算、规则判定、去重状态与多格式渲染。所有 CLI 输出为 UTF-8 JSON 至 `stdout`，退出码约定：`0` 成功、`2` 需用户确认（歧义或缺失）、`3` 凭据错误、`1` 其他错误；任何日志与异常信息严禁包含密钥。
+**Architecture:** 对话层（`SKILL.md`）负责自然语言意图识别、批量选项引导（`ask_question`）与参数映射；计算层（`bondmon` Python CLI）承担凭据加载、分批切窗、MCP 兜底、公开成交覆盖判定与快照归档、指标计算、规则判定、去重状态与多格式渲染。所有 CLI 输出为 UTF-8 JSON 至 `stdout`，退出码约定：`0` 成功、`2` 需用户确认（歧义或缺失）、`3` 凭据错误、`1` 其他错误；任何日志与异常信息严禁包含密钥。
 
-**Tech Stack:** Python >= 3.10、`dm_quant_api_client`（whl）、`pandas`、`requests`、`gmssl`、`python-dotenv`、`openpyxl`、`pytest`、ECharts 5（vendor 至 `bondmon/render/assets/echarts.min.js` 内联单文件 HTML，支持 `chart.getDataURL` 导出 PNG）。所有测试命令在仓库根目录 `E:\LLMproject\Github\Bondprice-monitor` 下通过 Windows PowerShell 执行。
+**Tech Stack:** Python >= 3.10、`dm_quant_api_client`（whl）、`akshare>=1.20`、`pandas`、`requests`、`gmssl`、`python-dotenv`、`openpyxl`、`pytest`、ECharts 5（vendor 至 `bondmon/render/assets/echarts.min.js` 内联单文件 HTML，支持 `chart.getDataURL` 导出 PNG）。所有测试命令在仓库根目录 `E:\LLMproject\Github\Bondprice-monitor` 下通过 Windows PowerShell 执行。
 
 ---
 
-### Task 1: 项目脚手架与依赖安装
+### Task 1: 项目脚手架与依赖安装（已完成，需补装 `akshare`）
 
 **Files:**
-- Create: `pyproject.toml`
-- Create: `requirements.txt`
-- Create: `bondmon/__init__.py`
-- Create: `bondmon/__main__.py`
-- Create: `tests/conftest.py`
+- Modify: `pyproject.toml`
+- Modify: `requirements.txt`
+- Existing: `bondmon/__init__.py`, `bondmon/__main__.py`, `tests/conftest.py`
 
-- [ ] **Step 1: 创建 `pyproject.toml` 与 `requirements.txt`**
+- [x] **Step 1: 创建 `pyproject.toml` 与 `requirements.txt`**
+- [x] **Step 2: 创建包入口与 pytest 基础配置**
+- [x] **Step 3: 创建虚拟环境并安装基础依赖**
+- [x] **Step 4: 提交脚手架**
 
-`pyproject.toml`：
-```toml
-[build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+- [ ] **Step 5: 在 `pyproject.toml` 与 `requirements.txt` 补充 `akshare>=1.20` 并安装**
 
-[project]
-name = "bondprice-monitor"
-version = "0.1.0"
-description = "DM PythonAPI + MCP bond price monitor skill and CLI"
-requires-python = ">=3.10"
-dependencies = [
-    "pandas>=1.5.0",
-    "requests>=2.28.0",
-    "gmssl>=3.2.0",
-    "python-dotenv>=1.0.0",
-    "openpyxl>=3.1.0",
-]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-pythonpath = ["."]
-```
-
-`requirements.txt`：
-```text
-http://dm-download.oss-cn-shanghai.aliyuncs.com/dm_api_client/python/0.2.3/dm_quant_api_client-0.2.3-py3-none-any.whl
-pandas>=1.5.0
-requests>=2.28.0
-gmssl>=3.2.0
-python-dotenv>=1.0.0
-openpyxl>=3.1.0
-pytest>=8.0.0
-```
-
-- [ ] **Step 2: 创建包入口与 pytest 基础配置**
-
-`bondmon/__init__.py`：
-```python
-"""Bondprice-monitor CLI package."""
-
-__version__ = "0.1.0"
-```
-
-`bondmon/__main__.py`：
-```python
-"""Module entry point for `python -m bondmon`."""
-from __future__ import annotations
-
-import sys
-
-
-def main() -> int:
-    from bondmon.cli import main as cli_main
-
-    return cli_main()
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
-```
-
-`tests/conftest.py`：
-```python
-"""Shared pytest configuration and fixture helpers."""
-from __future__ import annotations
-
-import json
-from pathlib import Path
-
-FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
-
-
-def load_fixture(name: str) -> list[dict] | dict:
-    path = FIXTURES_DIR / name
-    return json.loads(path.read_text(encoding="utf-8"))
-```
-
-- [ ] **Step 3: 创建虚拟环境并安装依赖**
-
-Run (PowerShell):
+在 `pyproject.toml` 的 `dependencies` 列表增加 `"akshare>=1.20.0",`，在 `requirements.txt` 增加一行 `akshare>=1.20.0`，然后运行：
 ```powershell
-python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-python -c "import dm_quant_api_client; print('sdk_ok')"
+python -c "import akshare, dm_quant_api_client; print('deps_ok')"
 ```
-Expected: 输出 `sdk_ok`，退出码 0。
-
-- [ ] **Step 4: 提交脚手架**
+Expected: 输出 `deps_ok`，退出码 0。
 
 ```powershell
-git add pyproject.toml requirements.txt bondmon/__init__.py bondmon/__main__.py tests/conftest.py
-git commit -m "chore: 初始化 bondprice-monitor 项目脚手架"
+git add pyproject.toml requirements.txt
+git commit -m "chore: 补充 akshare 公开成交依赖"
 ```
 
 ---
 
-### Task 2: 通用工具模块 (`bondmon/util.py`)
+### Task 2: 通用工具模块 (`bondmon/util.py`)（已完成）
 
 **Files:**
-- Create: `bondmon/util.py`
+- Existing: `bondmon/util.py`
 - Test: `tests/test_util.py`
 
-- [ ] **Step 1: 写失败测试 `tests/test_util.py`**
-
-```python
-from __future__ import annotations
-
-from datetime import date
-import math
-import pandas as pd
-
-from bondmon.util import chunks, clean_records, date_windows, to_float
-
-
-def test_chunks_splits_evenly_and_tail():
-    assert chunks([1, 2, 3, 4, 5], 2) == [[1, 2], [3, 4], [5]]
-    assert chunks([], 5) == []
-
-
-def test_date_windows_boundaries():
-    d = date(2026, 12, 1)
-    assert date_windows(d, d, 7) == [(d, d)]
-    assert date_windows(date(2026, 12, 1), date(2026, 12, 7), 7) == [
-        (date(2026, 12, 1), date(2026, 12, 7))
-    ]
-    wins = date_windows(date(2026, 12, 28), date(2027, 1, 5), 5)
-    assert wins == [
-        (date(2026, 12, 28), date(2027, 1, 1)),
-        (date(2027, 1, 2), date(2027, 1, 5)),
-    ]
-
-
-def test_clean_records_handles_dataframe_nan_and_dict():
-    df = pd.DataFrame([{"a": 1.5, "b": float("nan")}, {"a": None, "b": "ok"}])
-    assert clean_records(df) == [{"a": 1.5, "b": None}, {"a": None, "b": "ok"}]
-    assert clean_records({"x": math.nan, "y": 2}) == [{"x": None, "y": 2}]
-    assert clean_records(None) == []
-
-
-def test_to_float_variants():
-    assert to_float("2.345") == 2.345
-    assert to_float("--") is None
-    assert to_float(float("nan")) is None
-    assert to_float(True) is None
-```
-
-- [ ] **Step 2: 运行测试确认失败**
-
-Run: `python -m pytest tests/test_util.py -v`
-Expected: FAIL (`ModuleNotFoundError: No module named 'bondmon.util'`)
-
-- [ ] **Step 3: 实现 `bondmon/util.py`**
-
-```python
-"""General utilities: batching, closed date windows, record cleaning, float parsing."""
-from __future__ import annotations
-
-from datetime import date, timedelta
-import math
-from typing import Any, Iterable, TypeVar
-
-import pandas as pd
-
-T = TypeVar("T")
-
-
-def chunks(seq: Iterable[T], n: int) -> list[list[T]]:
-    if n <= 0:
-        raise ValueError("chunk size must be positive")
-    items = list(seq)
-    return [items[i : i + n] for i in range(0, len(items), n)]
-
-
-def date_windows(start: date, end: date, max_days: int) -> list[tuple[date, date]]:
-    """Split [start, end] into closed, non-overlapping windows of at most max_days days."""
-    if max_days <= 0:
-        raise ValueError("max_days must be positive")
-    if start > end:
-        raise ValueError("start must be <= end")
-    windows: list[tuple[date, date]] = []
-    cur = start
-    step = timedelta(days=max_days - 1)
-    while cur <= end:
-        win_end = min(cur + step, end)
-        windows.append((cur, win_end))
-        cur = win_end + timedelta(days=1)
-    return windows
-
-
-def _sanitize_value(v: Any) -> Any:
-    if v is None:
-        return None
-    if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
-        return None
-    try:
-        if pd.isna(v):
-            return None
-    except (TypeError, ValueError):
-        pass
-    return v
-
-
-def clean_records(obj: Any) -> list[dict[str, Any]]:
-    """Normalize DataFrame / list / dict into list of dicts with NaN converted to None."""
-    if obj is None:
-        return []
-    if isinstance(obj, pd.DataFrame):
-        if obj.empty:
-            return []
-        rows = obj.to_dict(orient="records")
-    elif isinstance(obj, dict):
-        rows = [obj]
-    elif isinstance(obj, list):
-        rows = [r for r in obj if isinstance(r, dict)]
-    else:
-        return []
-    return [{str(k): _sanitize_value(v) for k, v in row.items()} for row in rows]
-
-
-def to_float(v: Any) -> float | None:
-    if v is None or isinstance(v, bool):
-        return None
-    if isinstance(v, (int, float)):
-        f = float(v)
-        return f if math.isfinite(f) else None
-    text = str(v).strip().replace(",", "")
-    if not text or text in ("--", "-", "N/A", "NA", "null", "None"):
-        return None
-    try:
-        f = float(text)
-        return f if math.isfinite(f) else None
-    except ValueError:
-        return None
-```
-
-- [ ] **Step 4: 运行测试确认通过并提交**
-
-Run: `python -m pytest tests/test_util.py -v`
-Expected: 4 passed
-
-```powershell
-git add bondmon/util.py tests/test_util.py
-git commit -m "feat: 添加 util 通用分批、切窗与清洗工具"
-```
+- [x] **Step 1: 写失败测试 `tests/test_util.py`**
+- [x] **Step 2: 运行测试确认失败**
+- [x] **Step 3: 实现 `bondmon/util.py`**
+- [x] **Step 4: 运行测试确认通过并提交**
 
 ---
 
-### Task 3: 凭据配置模块 (`bondmon/config.py`)
+### Task 3: 凭据配置模块 (`bondmon/config.py`)（已完成）
 
 **Files:**
-- Create: `bondmon/config.py`
+- Existing: `bondmon/config.py`
 - Test: `tests/test_config.py`
 
-- [ ] **Step 1: 写失败测试 `tests/test_config.py`**
-
-```python
-from __future__ import annotations
-
-import pytest
-
-from bondmon.config import CLI_RISK_WARNING, CredentialError, Credentials, load_credentials
-
-
-def test_env_takes_precedence_over_dotenv(monkeypatch, tmp_path):
-    env_file = tmp_path / ".env"
-    env_file.write_text("INNO_APP_KEY=dot_k\nINNO_APP_SECRET=dot_s\n", encoding="utf-8")
-    monkeypatch.setenv("INNO_APP_KEY", "env_k")
-    monkeypatch.setenv("INNO_APP_SECRET", "env_s")
-
-    creds = load_credentials(dotenv_path=env_file)
-    assert creds == Credentials(app_key="env_k", app_secret="env_s", origin="env")
-
-
-def test_dotenv_used_without_mutating_os_environ(monkeypatch, tmp_path):
-    monkeypatch.delenv("INNO_APP_KEY", raising=False)
-    monkeypatch.delenv("INNO_APP_SECRET", raising=False)
-    env_file = tmp_path / ".env"
-    env_file.write_text("INNO_APP_KEY=dot_k\nINNO_APP_SECRET=dot_s\n", encoding="utf-8")
-
-    creds = load_credentials(dotenv_path=env_file)
-    assert creds.origin == "dotenv"
-    assert creds.app_key == "dot_k"
-    import os
-    assert "INNO_APP_KEY" not in os.environ
-
-
-def test_cli_fallback_prints_risk_warning_without_leaking_key(monkeypatch, tmp_path, capsys):
-    monkeypatch.delenv("INNO_APP_KEY", raising=False)
-    monkeypatch.delenv("INNO_APP_SECRET", raising=False)
-    creds = load_credentials(cli_key="secret_k_123", cli_secret="secret_s_456", dotenv_path=tmp_path / ".env")
-    captured = capsys.readouterr()
-    assert creds.origin == "cli"
-    assert CLI_RISK_WARNING in captured.err
-    assert "secret_k_123" not in captured.err
-    assert "secret_s_456" not in captured.err
-
-
-def test_missing_credentials_raises_with_guidance(monkeypatch, tmp_path):
-    monkeypatch.delenv("INNO_APP_KEY", raising=False)
-    monkeypatch.delenv("INNO_APP_SECRET", raising=False)
-    with pytest.raises(CredentialError) as exc:
-        load_credentials(dotenv_path=tmp_path / ".env")
-    msg = str(exc.value)
-    assert "INNO_APP_KEY" in msg and ".env" in msg and "--app-key" in msg
-
-
-def test_credentials_repr_masks_secrets():
-    creds = Credentials(app_key="abcd1234", app_secret="wxyz9876", origin="env")
-    r = repr(creds)
-    assert "abcd1234" not in r and "wxyz9876" not in r
-```
-
-- [ ] **Step 2: 运行测试确认失败**
-
-Run: `python -m pytest tests/test_config.py -v`
-Expected: FAIL (`ModuleNotFoundError: No module named 'bondmon.config'`)
-
-- [ ] **Step 3: 实现 `bondmon/config.py`**
-
-```python
-"""Credential loader: process env > project .env > CLI fallback with risk warning."""
-from __future__ import annotations
-
-from dataclasses import dataclass
-import os
-from pathlib import Path
-import sys
-
-from dotenv import dotenv_values
-
-DEFAULT_DOTENV_PATH = Path(__file__).resolve().parents[1] / ".env"
-
-CLI_RISK_WARNING = (
-    "[风险提示] 当前凭据来自命令行参数（--app-key/--app-secret）。"
-    "密钥会出现在命令行、进程列表与对话/平台日志中；仅用于本次运行，不会落盘。"
-    "建议改用环境变量或项目根 .env，若疑泄露请联系 DM 重置 AppSecret。"
-)
-
-
-class CredentialError(Exception):
-    """Raised when DM credentials cannot be resolved."""
-
-
-@dataclass(frozen=True)
-class Credentials:
-    app_key: str
-    app_secret: str
-    origin: str  # "env" | "dotenv" | "cli"
-
-    def __repr__(self) -> str:
-        return f"Credentials(app_key='***', app_secret='***', origin={self.origin!r})"
-
-
-def _clean(val: str | None) -> str:
-    return (val or "").strip()
-
-
-def load_credentials(
-    cli_key: str | None = None,
-    cli_secret: str | None = None,
-    dotenv_path: Path = DEFAULT_DOTENV_PATH,
-) -> Credentials:
-    env_k = _clean(os.environ.get("INNO_APP_KEY"))
-    env_s = _clean(os.environ.get("INNO_APP_SECRET"))
-    if env_k and env_s:
-        return Credentials(app_key=env_k, app_secret=env_s, origin="env")
-
-    if dotenv_path.is_file():
-        values = dotenv_values(dotenv_path)
-        dot_k = _clean(values.get("INNO_APP_KEY"))
-        dot_s = _clean(values.get("INNO_APP_SECRET"))
-        if dot_k and dot_s:
-            return Credentials(app_key=dot_k, app_secret=dot_s, origin="dotenv")
-
-    arg_k = _clean(cli_key)
-    arg_s = _clean(cli_secret)
-    if arg_k and arg_s:
-        print(CLI_RISK_WARNING, file=sys.stderr)
-        return Credentials(app_key=arg_k, app_secret=arg_s, origin="cli")
-
-    raise CredentialError(
-        "未找到 DM 凭据。请通过以下任一方式提供 INNO_APP_KEY 与 INNO_APP_SECRET：\n"
-        "1. 进程环境变量（DM 云端推荐）：INNO_APP_KEY / INNO_APP_SECRET\n"
-        "2. 项目根 .env 文件（本地开发推荐）：参考 .env.example\n"
-        "3. 命令行兜底参数（存在日志暴露风险）：--app-key <KEY> --app-secret <SECRET>"
-    )
-```
-
-- [ ] **Step 4: 运行测试确认通过并提交**
-
-Run: `python -m pytest tests/test_config.py -v`
-Expected: 5 passed
-
-```powershell
-git add bondmon/config.py tests/test_config.py
-git commit -m "feat: 实现凭据三级加载与 CLI 风险提示"
-```
+- [x] **Step 1: 写失败测试 `tests/test_config.py`**
+- [x] **Step 2: 运行测试确认失败**
+- [x] **Step 3: 实现 `bondmon/config.py`**
+- [x] **Step 4: 运行测试确认通过并提交**
 
 ---
 
-### Task 4: 权限闸门探测与夹具录制 (`scripts/probe_api.py`)
+### Task 4: 闸门探测 v2 与夹具录制 (`scripts/probe_sources.py`)
 
-> **闸门说明**：本 Task 不走 TDD，属于实测。**若任一核心端点无权限或返回字段与手册不符，必须立即停下向用户汇报，不继续后续 Task。** 后续 Task 的字段映射以本 Task 录制的 `tests/fixtures/<endpoint>.json` 为准（如与设计约定有差异，只改字段映射常量，不改函数签名）。
+> **闸门说明**：本 Task 不走 TDD，属于实测。**若任一 DM 核心接口或 MCP 工具失败，立即停止并汇报；`akshare` 失败仅记录警告，不阻塞。** 后续 Task 的字段映射以本 Task 录制的 `tests/fixtures/*.json` 为准。
 
 **Files:**
-- Create: `scripts/probe_api.py`
+- Create: `scripts/probe_sources.py`
 - Create: `tests/fixtures/*.json`
 
-- [ ] **Step 1: 创建 `scripts/probe_api.py`**
+- [ ] **Step 1: 创建 `scripts/probe_sources.py`**
 
 ```python
-"""Step 0 permission gate: probe DM PythonAPI & MCP with representative bonds and save fixtures."""
+"""Step 0 permission gate v2: probe DM API, DM MCP (flat args + SSE), and akshare."""
 from __future__ import annotations
 
 from datetime import date, timedelta
 import json
 from pathlib import Path
-import sys
 
+import akshare as ak
 from dm_quant_api_client import DMQuantApiClient
 import requests
 
@@ -460,14 +102,14 @@ def _save_fixture(name: str, rows: list[dict]) -> None:
     )
 
 
-def _probe_mcp(creds, service: str, tool: str, params: dict) -> list[dict]:
+def _probe_mcp(creds, service: str, tool: str, args: dict) -> list[dict]:
     resp = requests.post(
         f"{MCP_BASE}/{service}/",
         json={
             "jsonrpc": "2.0",
             "id": 1,
             "method": "tools/call",
-            "params": {"name": tool, "arguments": {"params": {**params, "user_message": f"probe {tool}"}}},
+            "params": {"name": tool, "arguments": {**args, "user_message": f"probe {tool}"}},
         },
         headers={
             "Content-Type": "application/json",
@@ -475,20 +117,28 @@ def _probe_mcp(creds, service: str, tool: str, params: dict) -> list[dict]:
             "x-app-key": creds.app_key,
             "x-app-secret": creds.app_secret,
         },
-        timeout=60,
+        timeout=90,
     )
     resp.raise_for_status()
-    text = resp.text.strip()
-    if "data:" in text:
-        text = [l[5:].strip() for l in text.splitlines() if l.strip().startswith("data:")][-1]
-    rpc = json.loads(text)
-    res = rpc.get("result", {})
+    resp.encoding = "utf-8"
+    data_str = "".join(
+        line[5:].lstrip() for line in resp.text.splitlines() if line.startswith("data:")
+    )
+    rpc = json.loads(data_str) if data_str else resp.json()
+    res = rpc.get("result") or {}
+    if res.get("isError"):
+        raise RuntimeError(str(res.get("content")))
     raw = (res.get("structuredContent") or {}).get("result")
     if isinstance(raw, str):
         raw = json.loads(raw)
-    if raw is None and res.get("content"):
-        raw = json.loads(res["content"][0]["text"])
-    return raw if isinstance(raw, list) else (raw.get("data") or raw.get("list") or [raw])
+    rows = raw.get("data", []) if isinstance(raw, dict) else (raw or [])
+    expanded: list[dict] = []
+    for item in rows:
+        if isinstance(item, dict) and isinstance(item.get("list"), list):
+            expanded.extend(item["list"])
+        elif isinstance(item, dict):
+            expanded.append(item)
+    return expanded
 
 
 def main() -> int:
@@ -496,18 +146,13 @@ def main() -> int:
     client = DMQuantApiClient(app_key=creds.app_key, app_secret=creds.app_secret, pythonic=True)
     today = date.today()
     start_7d = (today - timedelta(days=7)).isoformat()
-    start_30d = (today - timedelta(days=30)).isoformat()
     end_s = today.isoformat()
 
+    dm_failed = False
+    print(f"{'数据源':<24} | {'状态':<6} | {'行数':<5} | 字段")
+    print("-" * 88)
+
     api_probes = [
-        ("date_258315", "/dm-quant-func-service/api/v1/bond/market-data/date",
-         {"security_id_list": ["258315.SH"], "data_source_list": [1, 3], "start_date": start_30d, "end_date": end_s}),
-        ("date_102480384", "/dm-quant-func-service/api/v1/bond/market-data/date",
-         {"security_id_list": ["102480384.IB"], "data_source_list": [1], "start_date": start_30d, "end_date": end_s}),
-        ("bars_102480384", "/dm-quant-func-service/api/v1/bond/market-data/bars",
-         {"security_id_list": ["102480384.IB"], "data_source_list": [1], "kline_type": 6, "start_datetime": start_30d, "end_datetime": end_s}),
-        ("realtime_quote", "/dm-quant-func-service/api/v1/bond/market-data/realtime-quote",
-         {"security_id_list": ["258315.SH", "102480384.IB"]}),
         ("valuation", "/dm-quant-func-service/api/v1/bond/valuation/data",
          {"security_id_list": ["258315.SH", "102480384.IB"], "valuation_source": 1, "start_date": start_7d, "end_date": end_s}),
         ("outstanding_bonds", "/dm-quant-func-service/api/v1/bond/basic-info/outstanding-bonds",
@@ -515,36 +160,46 @@ def main() -> int:
         ("basic_info", "/dm-quant-func-service/api/v1/bond/basic-info/info",
          {"security_id_list": ["258315.SH", "102480384.IB"]}),
     ]
-
-    print(f"{'端点':<20} | {'状态':<6} | {'行数':<5} | 字段")
-    print("-" * 80)
-    failed = False
     for name, path, body in api_probes:
         try:
             rows = clean_records(client.post_data(body, api_path=path))
             _save_fixture(name, rows)
             cols = ", ".join(list(rows[0].keys())[:8]) if rows else ""
-            print(f"{name:<20} | OK     | {len(rows):<5} | {cols}")
+            print(f"{name:<24} | OK     | {len(rows):<5} | {cols}")
         except Exception as exc:
-            failed = True
-            print(f"{name:<20} | FAIL   | 0     | {type(exc).__name__}: {exc}")
+            dm_failed = True
+            print(f"{name:<24} | FAIL   | 0     | {type(exc).__name__}: {exc}")
 
-    for name, svc, tool, params in [
+    for name, svc, tool, args in [
         ("mcp_valuation", "bond-market", "bond_valuation",
          {"security_id_list": ["258315.SH", "102480384.IB"], "valuation_source": 1, "start_date": start_7d, "end_date": end_s}),
         ("mcp_outstanding", "bond-analysis", "bond_outstanding_bonds",
          {"issuer_full_name": "鲁南发展投资控股(枣庄)集团有限公司"}),
+        ("mcp_basic_info", "bond-analysis", "bond_basic_info",
+         {"security_id_list": ["258315.SH", "102480384.IB"]}),
     ]:
         try:
-            rows = _probe_mcp(creds, svc, tool, params)
+            rows = _probe_mcp(creds, svc, tool, args)
             _save_fixture(name, rows)
             cols = ", ".join(list(rows[0].keys())[:8]) if rows else ""
-            print(f"{name:<20} | OK     | {len(rows):<5} | {cols}")
+            print(f"{name:<24} | OK     | {len(rows):<5} | {cols}")
         except Exception as exc:
-            failed = True
-            print(f"{name:<20} | FAIL   | 0     | {type(exc).__name__}: {exc}")
+            dm_failed = True
+            print(f"{name:<24} | FAIL   | 0     | {type(exc).__name__}: {exc}")
 
-    return 1 if failed else 0
+    for name, fn in [
+        ("ak_exchange_sh188000", lambda: clean_records(ak.bond_zh_hs_daily_sina(symbol="sh188000"))),
+        ("ak_spot_deal", lambda: clean_records(ak.bond_spot_deal())),
+    ]:
+        try:
+            rows = fn()
+            _save_fixture(name, rows)
+            cols = ", ".join(list(rows[0].keys())[:8]) if rows else ""
+            print(f"{name:<24} | OK     | {len(rows):<5} | {cols}")
+        except Exception as exc:
+            print(f"{name:<24} | WARN   | 0     | {type(exc).__name__}: {exc}")
+
+    return 1 if dm_failed else 0
 
 
 if __name__ == "__main__":
@@ -553,14 +208,14 @@ if __name__ == "__main__":
 
 - [ ] **Step 2: 运行实测探测并检查夹具**
 
-Run: `python scripts/probe_api.py`
-Expected: 所有核心端点状态为 `OK`，`tests/fixtures/*.json` 生成成功，退出码 0。若任一核心端点 `FAIL`，立即停止并汇报。
+Run: `python scripts/probe_sources.py`
+Expected: DM API 与 DM MCP 共 6 项全部 `OK`（退出码 0），`tests/fixtures/*.json` 写入成功；`ak_*` 为 `OK`（或记录 `WARN`）。
 
 - [ ] **Step 3: 提交探测脚本与夹具**
 
 ```powershell
-git add scripts/probe_api.py tests/fixtures
-git commit -m "chore: 权限闸门实测通过并录制接口夹具"
+git add scripts/probe_sources.py tests/fixtures
+git commit -m "chore: 闸门探测 v2 通过并录制夹具"
 ```
 
 ---
@@ -581,7 +236,7 @@ from datetime import date
 import pytest
 
 from bondmon.config import Credentials
-from bondmon.sources.api import ApiError, BASIC_PATH, DATE_PATH, DmApi, REALTIME_PATH, VALUATION_PATH
+from bondmon.sources.api import ApiError, BASIC_PATH, DmApi, OUTSTANDING_PATH, VALUATION_PATH
 
 
 class FakeQuantClient:
@@ -594,47 +249,42 @@ class FakeQuantClient:
         return self.responder(data, api_path)
 
 
-def test_date_series_batches_by_5_and_windows_by_90():
-    fake = FakeQuantClient(lambda d, p: [{"security_id": c} for c in d["security_id_list"]])
-    api = DmApi(Credentials("k", "s", "env"), client=fake)
-    codes = [f"B{i}.IB" for i in range(7)]  # 2 batches (5 + 2)
-    rows = api.date_series(codes, [1, 3], date(2026, 1, 1), date(2026, 4, 15))  # 105 days -> 2 windows
-    assert len(fake.calls) == 4
-    assert all(p == DATE_PATH for p, _ in fake.calls)
-    assert len(rows) == 14
-
-
-def test_realtime_quote_batches_by_200():
+def test_valuation_batches_by_200_and_windows_by_7_days():
     fake = FakeQuantClient(lambda d, p: [{"security_id": d["security_id_list"][0]}])
     api = DmApi(Credentials("k", "s", "env"), client=fake)
     codes = [f"B{i}.IB" for i in range(205)]
-    rows = api.realtime_quote(codes)
-    assert len(fake.calls) == 2
-    assert fake.calls[0][0] == REALTIME_PATH
-    assert len(fake.calls[0][1]["security_id_list"]) == 200
-    assert len(rows) == 2
-
-
-def test_valuation_windows_by_7_days():
-    fake = FakeQuantClient()
-    api = DmApi(Credentials("k", "s", "env"), client=fake)
-    api.valuation(["258315.SH"], 1, date(2026, 12, 1), date(2026, 12, 10))
-    assert len(fake.calls) == 2
+    rows = api.valuation(codes, 1, date(2026, 12, 1), date(2026, 12, 10))
+    assert len(fake.calls) == 4  # 2 batches * 2 windows
     assert fake.calls[0][0] == VALUATION_PATH
+    assert len(rows) == 4
 
 
-def test_error_classification_permission_and_rate_limit():
-    fake_perm = FakeQuantClient(lambda d, p: (_ for _ in ()).throw(RuntimeError("HTTP 403 无权限")))
-    api = DmApi(Credentials("k", "s", "env"), client=fake_perm)
+def test_outstanding_bonds_expands_nested_list_and_pages():
+    def responder(data, path):
+        assert path == OUTSTANDING_PATH
+        offset = data.get("offset", 0)
+        if offset == 0:
+            return [{"list": [{"security_id": f"B{i}.IB"} for i in range(200)], "max_offset": 200}]
+        return [{"list": [{"security_id": "B200.IB"}], "max_offset": 201}]
+
+    api = DmApi(Credentials("k", "s", "env"), client=FakeQuantClient(responder))
+    rows = api.outstanding_bonds(issuer_full_name="测试主体")
+    assert len(rows) == 201 and rows[-1]["security_id"] == "B200.IB"
+
+
+def test_error_classification_no_subscription_and_permission():
+    fake_sub = FakeQuantClient(lambda d, p: (_ for _ in ()).throw(RuntimeError("HTTP 429 GW-000-4006 无订阅套餐")))
+    api = DmApi(Credentials("k", "s", "env"), client=fake_sub)
     with pytest.raises(ApiError) as exc:
         api.basic_info(codes=["258315.SH"])
-    assert exc.value.kind == "permission"
+    assert exc.value.kind == "no_subscription"
+    assert BASIC_PATH in str(exc.value)
 
-    fake_rl = FakeQuantClient(lambda d, p: (_ for _ in ()).throw(RuntimeError("429 限流")))
-    api2 = DmApi(Credentials("k", "s", "env"), client=fake_rl)
+    fake_perm = FakeQuantClient(lambda d, p: (_ for _ in ()).throw(RuntimeError("HTTP 403 无权限")))
+    api2 = DmApi(Credentials("k", "s", "env"), client=fake_perm)
     with pytest.raises(ApiError) as exc2:
         api2.basic_info(codes=["258315.SH"])
-    assert exc2.value.kind == "rate_limit"
+    assert exc2.value.kind == "permission"
 ```
 
 - [ ] **Step 2: 运行测试确认失败**
@@ -646,12 +296,12 @@ Expected: FAIL (`ModuleNotFoundError: No module named 'bondmon.sources'`)
 
 `bondmon/sources/__init__.py`：
 ```python
-"""Data source clients (DM PythonAPI & DM MCP)."""
+"""Data source clients (DM PythonAPI, DM MCP, akshare public)."""
 ```
 
 `bondmon/sources/api.py`：
 ```python
-"""DM PythonAPI wrapper with automatic batching, date-window splitting, and error classification."""
+"""DM PythonAPI wrapper: valuation (7d windows), outstanding_bonds (paged), basic_info."""
 from __future__ import annotations
 
 from datetime import date
@@ -664,14 +314,9 @@ from bondmon.config import Credentials
 from bondmon.util import chunks, clean_records, date_windows
 
 PREFIX = "/dm-quant-func-service/api/v1"
-DATE_PATH = f"{PREFIX}/bond/market-data/date"
-BARS_PATH = f"{PREFIX}/bond/market-data/bars"
-REALTIME_PATH = f"{PREFIX}/bond/market-data/realtime-quote"
 VALUATION_PATH = f"{PREFIX}/bond/valuation/data"
 OUTSTANDING_PATH = f"{PREFIX}/bond/basic-info/outstanding-bonds"
 BASIC_PATH = f"{PREFIX}/bond/basic-info/info"
-
-KLINE_MAX_DAYS = {1: 1, 2: 7, 3: 14, 4: 31, 5: 62, 6: 365, 7: 730, 8: 1095}
 
 
 class ApiError(Exception):
@@ -682,6 +327,8 @@ class ApiError(Exception):
 
 def _classify_error(exc: Exception) -> str:
     msg = str(exc)
+    if "GW-000-4006" in msg or "无订阅套餐" in msg:
+        return "no_subscription"
     if "403" in msg or "权限" in msg:
         return "permission"
     if "429" in msg or "限流" in msg:
@@ -713,7 +360,7 @@ class DmApi:
                 return clean_records(raw)
             except Exception as exc:  # noqa: BLE001
                 kind = _classify_error(exc)
-                if kind in ("permission", "rate_limit"):
+                if kind in ("no_subscription", "permission", "rate_limit"):
                     raise ApiError(f"{path} 调用失败 ({kind})", kind=kind) from exc
                 last_exc = exc
                 if attempt < 2 and kind == "network":
@@ -721,52 +368,6 @@ class DmApi:
                     continue
                 raise ApiError(f"{path} 调用失败: {type(exc).__name__}", kind=kind) from exc
         raise ApiError(f"{path} 调用失败: {type(last_exc).__name__}", kind="other")
-
-    def date_series(
-        self, codes: list[str], sources: list[int], start: date, end: date
-    ) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        for batch in chunks(codes, 5):
-            for ws, we in date_windows(start, end, 90):
-                out.extend(
-                    self._post(
-                        {
-                            "security_id_list": batch,
-                            "data_source_list": sources,
-                            "start_date": ws.isoformat(),
-                            "end_date": we.isoformat(),
-                        },
-                        DATE_PATH,
-                    )
-                )
-        return out
-
-    def bars(
-        self, codes: list[str], kline_type: int, start: date, end: date
-    ) -> list[dict[str, Any]]:
-        max_days = KLINE_MAX_DAYS[kline_type]
-        out: list[dict[str, Any]] = []
-        for batch in chunks(codes, 5):
-            for ws, we in date_windows(start, end, max_days):
-                out.extend(
-                    self._post(
-                        {
-                            "security_id_list": batch,
-                            "data_source_list": [1],
-                            "kline_type": kline_type,
-                            "start_datetime": ws.isoformat(),
-                            "end_datetime": we.isoformat(),
-                        },
-                        BARS_PATH,
-                    )
-                )
-        return out
-
-    def realtime_quote(self, codes: list[str]) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        for batch in chunks(codes, 200):
-            out.extend(self._post({"security_id_list": batch}, REALTIME_PATH))
-        return out
 
     def valuation(
         self, codes: list[str], source: int, start: date, end: date
@@ -790,12 +391,30 @@ class DmApi:
     def outstanding_bonds(
         self, issuer_full_name: str | None = None, society_code: str | None = None
     ) -> list[dict[str, Any]]:
-        body: dict[str, Any] = {}
+        base: dict[str, Any] = {"limit": 200}
         if society_code:
-            body["society_code"] = society_code
+            base["society_code"] = society_code
         elif issuer_full_name:
-            body["issuer_full_name"] = issuer_full_name
-        return self._post(body, OUTSTANDING_PATH)
+            base["issuer_full_name"] = issuer_full_name
+
+        out: list[dict[str, Any]] = []
+        offset = 0
+        while True:
+            rows = self._post({**base, "offset": offset}, OUTSTANDING_PATH)
+            if not rows:
+                break
+            page_items: list[dict[str, Any]] = []
+            for r in rows:
+                nested = r.get("list")
+                if isinstance(nested, list):
+                    page_items.extend(x for x in nested if isinstance(x, dict))
+                else:
+                    page_items.append(r)
+            out.extend(page_items)
+            if len(page_items) < 200:
+                break
+            offset += len(page_items)
+        return out
 
     def basic_info(
         self, codes: list[str] | None = None, short_names: list[str] | None = None
@@ -813,11 +432,11 @@ class DmApi:
 - [ ] **Step 4: 运行测试确认通过并提交**
 
 Run: `python -m pytest tests/test_api.py -v`
-Expected: 4 passed
+Expected: 3 passed
 
 ```powershell
 git add bondmon/sources/__init__.py bondmon/sources/api.py tests/test_api.py
-git commit -m "feat: 实现 DM PythonAPI 封装与自动分批切窗"
+git commit -m "feat: 实现 DM PythonAPI 估值与分页查询封装"
 ```
 
 ---
@@ -845,55 +464,42 @@ class FakeResponse:
     def __init__(self, status_code: int, text: str):
         self.status_code = status_code
         self.text = text
+        self.encoding = "utf-8"
 
 
 class FakeSession:
     def __init__(self, responses):
         self.responses = list(responses)
-        self.calls = 0
+        self.calls = []
 
     def post(self, url, json=None, headers=None, timeout=None):
-        self.calls += 1
+        self.calls.append(json)
         return self.responses.pop(0)
 
 
-def test_mcp_parses_sse_and_structured_content():
-    payload = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "result": {
-            "structuredContent": {
-                "result": json.dumps({"data": [{"security_id": "258315.SH", "valuation_yield": 2.25}]})
-            }
-        },
-    }
-    sse = f"event: message\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+def test_mcp_flat_arguments_and_multiline_sse_nested_list():
+    inner = {"data": [{"list": [{"security_id": "258315.SH", "society_code": "91370400MA3QPALU9G"}]}], "output_mapping": {}}
+    payload = {"jsonrpc": "2.0", "id": 1, "result": {"isError": False, "structuredContent": {"result": json.dumps(inner, ensure_ascii=False)}}}
+    raw = json.dumps(payload, ensure_ascii=False)
+    half = len(raw) // 2
+    sse = f"event: message\r\ndata: {raw[:half]}\r\ndata: {raw[half:]}\r\n\r\n"
+
     sess = FakeSession([FakeResponse(200, sse)])
     client = McpClient(Credentials("k", "s", "env"), session=sess)
-    rows = client.valuation(["258315.SH"], 1, date(2026, 12, 1), date(2026, 12, 7))
-    assert rows == [{"security_id": "258315.SH", "valuation_yield": 2.25}]
-
-
-def test_mcp_parses_plain_json_content_text():
-    payload = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "result": {"content": [{"type": "text", "text": json.dumps([{"security_id": "258315.SH"}])}]},
-    }
-    sess = FakeSession([FakeResponse(200, json.dumps(payload))])
-    client = McpClient(Credentials("k", "s", "env"), session=sess)
     rows = client.outstanding_bonds("鲁南发展投资控股(枣庄)集团有限公司")
-    assert rows == [{"security_id": "258315.SH"}]
+    assert rows == [{"security_id": "258315.SH", "society_code": "91370400MA3QPALU9G"}]
+    sent_args = sess.calls[0]["params"]["arguments"]
+    assert "params" not in sent_args and "user_message" in sent_args
 
 
-def test_mcp_429_circuit_breaker_stops_subsequent_calls():
+def test_mcp_429_circuit_breaker():
     sess = FakeSession([FakeResponse(429, "GW-000-4005 额度已耗尽"), FakeResponse(200, "{}")])
     client = McpClient(Credentials("k", "s", "env"), session=sess)
     with pytest.raises(McpRateLimited):
-        client.basic_info(["258315.SH"])
+        client.valuation(["258315.SH"], 1, date(2026, 12, 1), date(2026, 12, 7))
     with pytest.raises(McpRateLimited):
         client.basic_info(["258315.SH"])
-    assert sess.calls == 1
+    assert len(sess.calls) == 1
 ```
 
 - [ ] **Step 2: 运行测试确认失败**
@@ -904,7 +510,7 @@ Expected: FAIL (`ModuleNotFoundError: No module named 'bondmon.sources.mcp'`)
 - [ ] **Step 3: 实现 `bondmon/sources/mcp.py`**
 
 ```python
-"""Stateless Streamable-HTTP MCP fallback client with 429/GW-000-4005 circuit breaker."""
+"""Stateless Streamable-HTTP MCP fallback client (flat arguments, multiline SSE, 429 breaker)."""
 from __future__ import annotations
 
 from datetime import date
@@ -931,20 +537,33 @@ def _parse_mcp_body(body: str) -> Any:
     text = (body or "").strip()
     if not text:
         return None
-    if text.startswith("event:") or "\ndata:" in text or text.startswith("data:"):
-        chunks = [line.strip()[5:].strip() for line in text.splitlines() if line.strip().startswith("data:")]
-        text = chunks[-1] if chunks else ""
-    if not text:
-        return None
+    if "data:" in text:
+        data_parts = [
+            line[5:].lstrip()
+            for line in text.splitlines()
+            if line.startswith("data:")
+        ]
+        joined = "".join(data_parts).strip()
+        if joined:
+            try:
+                return json.loads(joined)
+            except ValueError:
+                return json.loads(data_parts[-1])
     try:
         return json.loads(text)
     except ValueError:
         return None
 
 
-def _extract_rows(payload: Any) -> list[dict[str, Any]]:
+def _expand_nested_rows(payload: Any) -> list[dict[str, Any]]:
     if payload is None:
         return []
+    if isinstance(payload, dict):
+        if "data" in payload and isinstance(payload["data"], (list, dict)):
+            return _expand_nested_rows(payload["data"])
+        if "list" in payload and isinstance(payload["list"], list):
+            return _expand_nested_rows(payload["list"])
+        return clean_records([payload])
     if isinstance(payload, list):
         out: list[dict[str, Any]] = []
         for item in payload:
@@ -953,16 +572,6 @@ def _extract_rows(payload: Any) -> list[dict[str, Any]]:
             elif isinstance(item, dict):
                 out.append(item)
         return clean_records(out)
-    if isinstance(payload, dict):
-        if payload.get("_error"):
-            return []
-        for key in ("data", "list", "items", "rows", "records", "result"):
-            val = payload.get(key)
-            if isinstance(val, (list, dict)):
-                rows = _extract_rows(val)
-                if rows:
-                    return rows
-        return clean_records([payload])
     return []
 
 
@@ -972,7 +581,7 @@ class McpClient:
         creds: Credentials,
         session: Any = None,
         base_url: str = "https://gapi-ext.innodealing.com/dm-mcp-service/publicapi/mcp/v1",
-        timeout: int = 60,
+        timeout: int = 90,
     ) -> None:
         self._creds = creds
         self._session = session or requests.Session()
@@ -982,7 +591,7 @@ class McpClient:
         self._tripped = False
 
     def call(
-        self, service: str, tool: str, params: dict[str, Any], user_message: str
+        self, service: str, tool: str, args: dict[str, Any], user_message: str
     ) -> list[dict[str, Any]]:
         if self._tripped:
             raise McpRateLimited("DM MCP 已触发限流熔断，禁止继续调用")
@@ -1000,7 +609,7 @@ class McpClient:
             "method": "tools/call",
             "params": {
                 "name": tool,
-                "arguments": {"params": {**params, "user_message": user_message}},
+                "arguments": {**args, "user_message": user_message},
             },
         }
         try:
@@ -1008,6 +617,7 @@ class McpClient:
         except requests.RequestException as exc:
             raise McpError(f"DM MCP {service}.{tool} 网络异常: {type(exc).__name__}") from exc
 
+        resp.encoding = "utf-8"
         body_text = getattr(resp, "text", "") or ""
         status = getattr(resp, "status_code", 200)
         if status == 429 or any(m in body_text for m in RATE_LIMIT_MARKERS):
@@ -1035,14 +645,14 @@ class McpClient:
             raw = structured["result"]
             if isinstance(raw, str):
                 raw = json.loads(raw)
-            return _extract_rows(raw)
+            return _expand_nested_rows(raw)
 
         content = res.get("content") or []
         if content and isinstance(content[0], dict):
             txt = content[0].get("text")
             if isinstance(txt, str):
                 txt = json.loads(txt)
-            return _extract_rows(txt)
+            return _expand_nested_rows(txt)
         return []
 
     def valuation(
@@ -1080,16 +690,199 @@ class McpClient:
 - [ ] **Step 4: 运行测试确认通过并提交**
 
 Run: `python -m pytest tests/test_mcp.py -v`
-Expected: 3 passed
+Expected: 2 passed
 
 ```powershell
 git add bondmon/sources/mcp.py tests/test_mcp.py
-git commit -m "feat: 实现 DM MCP 无状态兜底客户端与熔断器"
+git commit -m "feat: 实现 DM MCP 平铺入参、SSE 拼接与熔断客户端"
 ```
 
 ---
 
-### Task 7: 数据模型与标的解析 (`bondmon/models.py`, `bondmon/resolve.py`)
+### Task 7: 公开成交数据源与快照归档 (`bondmon/sources/public.py`)
+
+**Files:**
+- Create: `bondmon/sources/public.py`
+- Test: `tests/test_public.py`
+
+- [ ] **Step 1: 写失败测试 `tests/test_public.py`**
+
+```python
+from __future__ import annotations
+
+from datetime import date
+import pandas as pd
+import pytest
+
+from bondmon.sources.public import PublicSource, PublicSourceError, SpotDealArchive
+
+
+class FakeAk:
+    def bond_zh_hs_daily_sina(self, symbol: str):
+        if symbol == "sh258315":
+            raise KeyError("date")
+        return pd.DataFrame([
+            {"date": "2026-12-17", "open": 100.1, "high": 100.2, "low": 100.0, "close": 100.15, "volume": 5000}
+        ])
+
+    def bond_spot_deal(self):
+        return pd.DataFrame([
+            {"债券简称": "24格力MTN001", "成交净价": 99.85, "最新收益率": 4.12, "涨跌": 1.5, "加权收益率": 4.10, "交易量": 12000.0}
+        ])
+
+
+def test_exchange_daily_success_and_private_bond_not_covered():
+    pub = PublicSource(ak_module=FakeAk())
+    rows = pub.exchange_daily("188000.SH")
+    assert rows[0]["trade_date"] == "2026-12-17" and rows[0]["close"] == 100.15
+
+    with pytest.raises(PublicSourceError) as exc:
+        pub.exchange_daily("258315.SH")
+    assert exc.value.kind == "not_covered"
+
+
+def test_interbank_spot_deal_and_archive_roundtrip(tmp_path):
+    pub = PublicSource(ak_module=FakeAk())
+    rows = pub.interbank_spot_deal()
+    assert rows[0]["sec_short_name"] == "24格力MTN001" and rows[0]["latest_yield"] == 4.12
+
+    arch = SpotDealArchive(tmp_path)
+    arch.save(date(2026, 12, 18), rows)
+    loaded = arch.load_range(date(2026, 12, 1), date(2026, 12, 18))
+    assert len(loaded) == 1 and loaded[0]["trade_date"] == "2026-12-18"
+```
+
+- [ ] **Step 2: 运行测试确认失败**
+
+Run: `python -m pytest tests/test_public.py -v`
+Expected: FAIL (`ModuleNotFoundError: No module named 'bondmon.sources.public'`)
+
+- [ ] **Step 3: 实现 `bondmon/sources/public.py`**
+
+```python
+"""Best-effort public trade data via akshare + local spot_deal daily archive."""
+from __future__ import annotations
+
+from datetime import date
+import json
+from pathlib import Path
+from typing import Any
+
+from bondmon.util import clean_records, to_float
+
+
+class PublicSourceError(Exception):
+    def __init__(self, message: str, kind: str = "upstream_error") -> None:
+        super().__init__(message)
+        self.kind = kind  # not_covered | upstream_error
+
+
+def _to_sina_symbol(security_id: str) -> str | None:
+    sid = security_id.strip().upper()
+    if sid.endswith(".SH"):
+        return "sh" + sid[:-3]
+    if sid.endswith(".SZ"):
+        return "sz" + sid[:-3]
+    return None
+
+
+class PublicSource:
+    def __init__(self, ak_module: Any = None) -> None:
+        self._ak = ak_module
+
+    def _akshare(self) -> Any:
+        if self._ak is None:
+            import akshare as ak
+
+            self._ak = ak
+        return self._ak
+
+    def exchange_daily(self, security_id: str) -> list[dict[str, Any]]:
+        sym = _to_sina_symbol(security_id)
+        if not sym:
+            raise PublicSourceError(f"{security_id} 非沪深交易所债券", kind="not_covered")
+        try:
+            df = self._akshare().bond_zh_hs_daily_sina(symbol=sym)
+        except KeyError as exc:
+            raise PublicSourceError(f"{security_id} 在公开交易所日线无覆盖", kind="not_covered") from exc
+        except Exception as exc:  # noqa: BLE001
+            raise PublicSourceError(f"交易所日线拉取失败: {type(exc).__name__}", kind="upstream_error") from exc
+
+        rows = clean_records(df)
+        if not rows:
+            raise PublicSourceError(f"{security_id} 交易所日线返回为空", kind="not_covered")
+        return [
+            {
+                "trade_date": str(r.get("date") or ""),
+                "open": to_float(r.get("open")),
+                "high": to_float(r.get("high")),
+                "low": to_float(r.get("low")),
+                "close": to_float(r.get("close")),
+                "volume": to_float(r.get("volume")),
+            }
+            for r in rows
+        ]
+
+    def interbank_spot_deal(self) -> list[dict[str, Any]]:
+        try:
+            df = self._akshare().bond_spot_deal()
+        except Exception as exc:  # noqa: BLE001
+            raise PublicSourceError(f"银行间现券快照拉取失败: {type(exc).__name__}", kind="upstream_error") from exc
+
+        rows = clean_records(df)
+        return [
+            {
+                "sec_short_name": str(r.get("债券简称") or "").strip(),
+                "net_price": to_float(r.get("成交净价")),
+                "latest_yield": to_float(r.get("最新收益率")),
+                "change_bp": to_float(r.get("涨跌")),
+                "wavg_yield": to_float(r.get("加权收益率")),
+                "volume": to_float(r.get("交易量")),
+            }
+            for r in rows
+            if str(r.get("债券简称") or "").strip()
+        ]
+
+
+class SpotDealArchive:
+    def __init__(self, archive_dir: Path) -> None:
+        self.dir = archive_dir
+
+    def save(self, day: date, rows: list[dict[str, Any]]) -> Path:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        path = self.dir / f"{day.isoformat()}.json"
+        path.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
+        return path
+
+    def load_range(self, start: date, end: date) -> list[dict[str, Any]]:
+        if not self.dir.is_dir():
+            return []
+        out: list[dict[str, Any]] = []
+        for path in sorted(self.dir.glob("*.json")):
+            try:
+                d = date.fromisoformat(path.stem)
+            except ValueError:
+                continue
+            if start <= d <= end:
+                items = json.loads(path.read_text(encoding="utf-8"))
+                for it in items:
+                    out.append({**it, "trade_date": d.isoformat()})
+        return out
+```
+
+- [ ] **Step 4: 运行测试确认通过并提交**
+
+Run: `python -m pytest tests/test_public.py -v`
+Expected: 2 passed
+
+```powershell
+git add bondmon/sources/public.py tests/test_public.py
+git commit -m "feat: 实现 akshare 公开成交补充与 spot_deal 归档"
+```
+
+---
+
+### Task 8: 数据模型与标的解析 (`bondmon/models.py`, `bondmon/resolve.py`)
 
 **Files:**
 - Create: `bondmon/models.py`
@@ -1136,8 +929,7 @@ def test_resolve_exact_code_and_short_name_ambiguity():
     api = FakeApi(basic_rows=[{"security_id": "258315.SH", "sec_short_name": "25枣庄01", "issuer_name": "鲁南发展"}])
     res = resolve_targets(api, FakeMcp(), bonds=["258315.SH"], issuers=[])
     assert len(res.bonds) == 1
-    assert res.bonds[0].security_id == "258315.SH"
-    assert res.ambiguities == []
+    assert res.bonds[0].security_id == "258315.SH" and res.bonds[0].sec_short_name == "25枣庄01"
 
     api_multi = FakeApi(basic_rows=[
         {"security_id": "258315.SH", "sec_short_name": "25枣庄01"},
@@ -1147,14 +939,13 @@ def test_resolve_exact_code_and_short_name_ambiguity():
     assert res2.ambiguities[0].kind == "multiple"
 
 
-def test_resolve_issuer_falls_back_to_mcp_and_detects_not_found():
+def test_resolve_issuer_mcp_fallback_and_not_found():
     api = FakeApi(fail_out=True)
     mcp = FakeMcp(out_rows=[
-        {"security_id": "258315.SH", "sec_short_name": "25枣庄01", "issuer_name": "鲁南发展", "society_code": "91370400"}
+        {"security_id": "258315.SH", "sec_short_name": "25枣庄01", "issuer_name": "鲁南发展", "society_code": "91370400MA3QPALU9G"}
     ])
     res = resolve_targets(api, mcp, bonds=[], issuers=["鲁南发展"])
-    assert len(res.issuers) == 1
-    assert res.issuers[0].society_code == "91370400"
+    assert len(res.issuers) == 1 and res.issuers[0].society_code == "91370400MA3QPALU9G"
 
     res_none = resolve_targets(FakeApi(), FakeMcp(), bonds=["999999.IB"], issuers=[])
     assert res_none.ambiguities[0].kind == "not_found"
@@ -1169,7 +960,7 @@ Expected: FAIL (`ModuleNotFoundError: No module named 'bondmon.resolve'`)
 
 `bondmon/models.py`：
 ```python
-"""Core domain dataclasses shared across resolve, fetch, analyze, and monitor."""
+"""Core domain dataclasses."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -1322,12 +1113,95 @@ Expected: 2 passed
 
 ```powershell
 git add bondmon/models.py bondmon/resolve.py tests/test_resolve.py
-git commit -m "feat: 实现标的模型与解析（含 MCP 兜底与歧义收集）"
+git commit -m "feat: 实现标的模型与解析（含 MCP 兜底）"
 ```
 
 ---
 
-### Task 8: 数据拉取与统一 Schema (`bondmon/fetch.py`)
+### Task 9: 成交覆盖等级判定 (`bondmon/coverage.py`)
+
+**Files:**
+- Create: `bondmon/coverage.py`
+- Test: `tests/test_coverage.py`
+
+- [ ] **Step 1: 写失败测试 `tests/test_coverage.py`**
+
+```python
+from __future__ import annotations
+
+from bondmon.coverage import trade_coverage
+from bondmon.models import BondRef
+from bondmon.sources.public import PublicSourceError
+
+
+class FakePublic:
+    def exchange_daily(self, sid: str):
+        if sid == "188000.SH":
+            return [{"trade_date": "2026-12-17", "close": 100.1}]
+        raise PublicSourceError("not covered", kind="not_covered")
+
+
+def test_trade_coverage_levels_and_cache():
+    cache: dict[str, str] = {}
+    pub = FakePublic()
+    assert trade_coverage(BondRef("102480384.IB", "24格力MTN001"), pub, cache) == "interbank_spot"
+    assert trade_coverage(BondRef("188000.SH", "测试公募"), pub, cache) == "exchange_daily"
+    assert trade_coverage(BondRef("258315.SH", "25枣庄01"), pub, cache) == "none"
+    assert cache["258315.SH"] == "none"
+```
+
+- [ ] **Step 2: 运行测试确认失败**
+
+Run: `python -m pytest tests/test_coverage.py -v`
+Expected: FAIL (`ModuleNotFoundError: No module named 'bondmon.coverage'`)
+
+- [ ] **Step 3: 实现 `bondmon/coverage.py`**
+
+```python
+"""Determine public trade data coverage level per bond."""
+from __future__ import annotations
+
+from typing import Any
+
+from bondmon.models import BondRef
+from bondmon.sources.public import PublicSourceError
+
+
+def trade_coverage(bond: BondRef, public: Any, cache: dict[str, str] | None = None) -> str:
+    """Return 'interbank_spot', 'exchange_daily', or 'none'."""
+    if cache is not None and bond.security_id in cache:
+        return cache[bond.security_id]
+
+    sid = bond.security_id.strip().upper()
+    if sid.endswith(".IB"):
+        level = "interbank_spot"
+    elif sid.endswith((".SH", ".SZ")):
+        try:
+            rows = public.exchange_daily(sid)
+            level = "exchange_daily" if rows else "none"
+        except PublicSourceError:
+            level = "none"
+    else:
+        level = "none"
+
+    if cache is not None:
+        cache[bond.security_id] = level
+    return level
+```
+
+- [ ] **Step 4: 运行测试确认通过并提交**
+
+Run: `python -m pytest tests/test_coverage.py -v`
+Expected: 1 passed
+
+```powershell
+git add bondmon/coverage.py tests/test_coverage.py
+git commit -m "feat: 实现公开成交覆盖等级判定"
+```
+
+---
+
+### Task 10: 数据拉取与统一 Schema (`bondmon/fetch.py`)
 
 **Files:**
 - Create: `bondmon/fetch.py`
@@ -1343,93 +1217,64 @@ from datetime import date
 from bondmon.fetch import fetch_history, fetch_snapshots
 from bondmon.models import BondRef
 from bondmon.sources.api import ApiError
+from bondmon.sources.public import PublicSourceError, SpotDealArchive
 
 
 class FakeApi:
-    def __init__(self, fail_val=False, fail_date=False):
+    def __init__(self, fail_val=False):
         self.fail_val = fail_val
-        self.fail_date = fail_date
-
-    def date_series(self, codes, sources, start, end):
-        if self.fail_date:
-            raise ApiError("boom", kind="network")
-        return [
-            {
-                "security_id": "258315.SH",
-                "sec_short_name": "25枣庄01",
-                "issue_date": "2026-12-10",
-                "data_source": 3,
-                "yield": 2.25,
-                "net_price": 102.30,
-                "avg_yield": 2.26,
-                "avg_net_price": 102.28,
-                "trading_num": 4,
-                "trading_volume": 2000,
-                "trading_amount": 2046,
-                "cb_ytm": 2.20,
-                "cb_nptm": 102.40,
-                "cb_yte": 2.22,
-                "cb_npte": 102.35,
-                "cs_ytm": 2.21,
-                "cs_nptm": 102.38,
-            }
-        ]
-
-    def realtime_quote(self, codes):
-        return [
-            {
-                "security_id": "258315.SH",
-                "sec_short_name": "25枣庄01",
-                "broker_trade_yield": 2.30,
-                "broker_trade_net_price": 102.10,
-                "broker_bid_yield": 2.32,
-                "broker_ofr_yield": 2.28,
-                "broker_trade_num": 6,
-                "broker_trade_time": "14:25:00",
-            }
-        ]
 
     def valuation(self, codes, source, start, end):
         if self.fail_val:
             raise ApiError("403", kind="permission")
-        return [{"security_id": "258315.SH", "valuation_yield": 2.20, "valuation_net_price": 102.40, "valuation_date": "2026-12-18"}]
+        return [
+            {"security_id": c, "valuation_date": "2026-12-17", "valuation_type": "推荐", "valuation_yield": 2.20, "valuation_net_price": 102.40}
+            for c in codes
+        ]
 
 
 class FakeMcp:
     def valuation(self, codes, source, start, end):
-        return [{"security_id": "258315.SH", "valuation_yield": 2.21, "valuation_net_price": 102.39, "valuation_date": "2026-12-18"}]
+        return [
+            {"security_id": c, "valuation_date": "2026-12-17", "valuation_type": "推荐", "valuation_yield": 2.21, "valuation_net_price": 102.39}
+            for c in codes
+        ]
 
 
-def test_fetch_history_schema_basis_and_dev_bp():
-    bonds = [BondRef("258315.SH", "25枣庄01")]
+class FakePublic:
+    def exchange_daily(self, sid):
+        if sid == "188000.SH":
+            return [{"trade_date": "2026-12-17", "close": 100.5, "volume": 2000}]
+        raise PublicSourceError("not covered", kind="not_covered")
+
+    def interbank_spot_deal(self):
+        return [{"sec_short_name": "24格力MTN001", "net_price": 100.1, "latest_yield": 3.50, "wavg_yield": 3.48, "volume": 5000}]
+
+
+def test_fetch_history_merges_valuation_and_exchange_overlay(tmp_path):
+    arch = SpotDealArchive(tmp_path)
+    bonds = [BondRef("188000.SH", "测试公募")]
     rows, missing = fetch_history(
-        FakeApi(), FakeMcp(), bonds, date(2026, 12, 1), date(2026, 12, 18), ["sse"], ["cb", "cs"], "yte"
+        FakeApi(), FakeMcp(), FakePublic(), arch, bonds, date(2026, 12, 1), date(2026, 12, 17), ["cb"], "recommend", True
     )
     assert missing == []
     r = rows[0]
-    assert r["cb_yield"] == 2.22
-    assert r["cb_net_price"] == 102.35
-    assert round(r["dev_cb_bp"], 2) == 3.0
+    assert r["cb_yield"] == 2.20
+    assert r["trade_net_price"] == 100.5 and r["trade_source"] == "exchange_daily"
     assert r["source"] == "api"
 
 
-def test_fetch_snapshots_falls_back_to_mcp_for_valuation():
-    bonds = [BondRef("258315.SH", "25枣庄01")]
-    snaps, missing = fetch_snapshots(FakeApi(fail_val=True), FakeMcp(), bonds, ["cb"], "recommend")
-    assert missing == []
-    s = snaps["258315.SH"]
-    assert s.values["cb_yield"] == 2.21
-    assert s.source["cb"] == "mcp"
-    assert round(s.values["dev_cb_bp"], 2) == 9.0
-
-
-def test_fetch_history_records_missing_when_batch_fails():
-    bonds = [BondRef("258315.SH", "25枣庄01")]
-    rows, missing = fetch_history(
-        FakeApi(fail_date=True), FakeMcp(), bonds, date(2026, 12, 1), date(2026, 12, 18), ["sse"], ["cb"], "recommend"
+def test_fetch_snapshots_falls_back_to_mcp_and_archives_spot_deal(tmp_path):
+    arch = SpotDealArchive(tmp_path)
+    bonds = [BondRef("102480384.IB", "24格力MTN001")]
+    snaps, missing = fetch_snapshots(
+        FakeApi(fail_val=True), FakeMcp(), FakePublic(), arch, bonds, ["cb"], "recommend"
     )
-    assert rows == []
-    assert len(missing) == 1 and missing[0].security_id == "258315.SH"
+    assert missing == []
+    s = snaps["102480384.IB"]
+    assert s.values["cb_yield"] == 2.21 and s.source["cb"] == "mcp"
+    assert s.values["trade_yield"] == 3.50 and round(s.values["dev_cb_bp"], 2) == 129.0
+    assert len(list(tmp_path.glob("*.json"))) == 1
 ```
 
 - [ ] **Step 2: 运行测试确认失败**
@@ -1439,103 +1284,174 @@ Expected: FAIL (`ModuleNotFoundError: No module named 'bondmon.fetch'`)
 
 - [ ] **Step 3: 实现 `bondmon/fetch.py`**
 
+> 注：若 Task 4 夹具中的 `valuation_type` 文案与 `VALUATION_BASIS_KEYWORDS` 不同，仅调整下方 `VALUATION_BASIS_KEYWORDS` 映射即可。
+
 ```python
-"""Unified data fetching layer with basis selection and API->MCP fallback."""
+"""Unified data fetching: DM valuation (API->MCP) + akshare public trade overlay."""
 from __future__ import annotations
 
 from datetime import date, timedelta
 from typing import Any
 
+from bondmon.coverage import trade_coverage
 from bondmon.models import BondRef, MissingItem, Snapshot
 from bondmon.sources.api import ApiError
 from bondmon.sources.mcp import McpError
-from bondmon.util import chunks, to_float
+from bondmon.sources.public import PublicSourceError, SpotDealArchive
+from bondmon.util import to_float
 
-PRICE_SOURCE_CODES = {"broker": 1, "sse": 3, "sh_fixed": 4, "szse": 7}
 VALUATION_SOURCE_CODES = {"cb": 1, "cs": 2, "spider": 3, "cfets": 4}
-
-
-def _pick_embedded_valuation(row: dict[str, Any], prefix: str, basis: str) -> tuple[float | None, float | None]:
-    if basis == "ytm":
-        return to_float(row.get(f"{prefix}_ytm")), to_float(row.get(f"{prefix}_nptm"))
-    if basis == "yte":
-        return to_float(row.get(f"{prefix}_yte")), to_float(row.get(f"{prefix}_npte"))
-    y = to_float(row.get(f"{prefix}_yte"))
-    p = to_float(row.get(f"{prefix}_npte"))
-    if y is None:
-        y = to_float(row.get(f"{prefix}_ytm"))
-    if p is None:
-        p = to_float(row.get(f"{prefix}_nptm"))
-    return y, p
-
-
-def fetch_history(
-    api: Any,
-    mcp: Any,
-    bonds: list[BondRef],
-    start: date,
-    end: date,
-    price_sources: list[str],
-    valuations: list[str],
-    basis: str = "recommend",
-) -> tuple[list[dict[str, Any]], list[MissingItem]]:
-    del valuations, mcp  # historical cb/cs embedded in date_series
-    src_codes = [PRICE_SOURCE_CODES[s] for s in price_sources if s in PRICE_SOURCE_CODES] or [1]
-    rows: list[dict[str, Any]] = []
-    missing: list[MissingItem] = []
-
-    for batch in chunks(bonds, 5):
-        codes = [b.security_id for b in batch]
-        try:
-            raw_rows = api.date_series(codes, src_codes, start, end)
-        except ApiError as exc:
-            for b in batch:
-                missing.append(MissingItem(b.security_id, "history", str(exc)))
-            continue
-        for r in raw_rows:
-            y = to_float(r.get("yield"))
-            cb_y, cb_p = _pick_embedded_valuation(r, "cb", basis)
-            cs_y, cs_p = _pick_embedded_valuation(r, "cs", basis)
-            dev_bp = round((y - cb_y) * 100, 4) if (y is not None and cb_y is not None) else None
-            trade_date = str(r.get("issue_date") or r.get("trade_date") or "")
-            rows.append(
-                {
-                    "security_id": r.get("security_id"),
-                    "sec_short_name": r.get("sec_short_name"),
-                    "trade_date": trade_date,
-                    "data_source": r.get("data_source"),
-                    "yield": y,
-                    "net_price": to_float(r.get("net_price")),
-                    "avg_yield": to_float(r.get("avg_yield")),
-                    "avg_net_price": to_float(r.get("avg_net_price")),
-                    "trading_num": to_float(r.get("trading_num")),
-                    "trading_volume": to_float(r.get("trading_volume")),
-                    "trading_amount": to_float(r.get("trading_amount")),
-                    "cb_yield": cb_y,
-                    "cb_net_price": cb_p,
-                    "cs_yield": cs_y,
-                    "cs_net_price": cs_p,
-                    "dev_cb_bp": dev_bp,
-                    "source": "api",
-                    "data_time": trade_date,
-                }
-            )
-    return rows, missing
+VALUATION_BASIS_KEYWORDS = {"ytm": "到期", "yte": "行权", "recommend": "推荐"}
 
 
 def _pick_val_row(rows: list[dict[str, Any]], basis: str) -> dict[str, Any] | None:
     if not rows:
         return None
-    want = {"ytm": "到期", "yte": "行权", "recommend": "推荐"}.get(basis, "推荐")
+    want = VALUATION_BASIS_KEYWORDS.get(basis, "推荐")
     for r in rows:
         if want in str(r.get("valuation_type") or ""):
             return r
     return rows[0]
 
 
+def _fetch_valuations(
+    api: Any, mcp: Any, codes: list[str], valuations: list[str], start: date, end: date
+) -> tuple[dict[tuple[str, str, str], dict[str, Any]], list[MissingItem]]:
+    out: dict[tuple[str, str, str], dict[str, Any]] = {}
+    missing: list[MissingItem] = []
+    for v_name in valuations:
+        v_code = VALUATION_SOURCE_CODES.get(v_name)
+        if v_code is None:
+            continue
+        raw: list[dict[str, Any]] = []
+        used = "api"
+        if v_name == "cfets":
+            used = "mcp"
+            if mcp is not None:
+                try:
+                    raw = mcp.valuation(codes, v_code, start, end)
+                except McpError as exc:
+                    missing.extend(MissingItem(c, v_name, str(exc)) for c in codes)
+        else:
+            try:
+                raw = api.valuation(codes, v_code, start, end)
+            except ApiError:
+                raw = []
+            if not raw and mcp is not None:
+                used = "mcp"
+                try:
+                    raw = mcp.valuation(codes, v_code, start, end)
+                except McpError as exc:
+                    missing.extend(MissingItem(c, v_name, str(exc)) for c in codes)
+        for r in raw:
+            sid = str(r.get("security_id") or "")
+            dt = str(r.get("valuation_date") or "")[:10]
+            if sid and dt:
+                out.setdefault((sid, dt, v_name), []).append({**r, "_src": used})  # type: ignore[arg-type]
+    return out, missing
+
+
+def fetch_history(
+    api: Any,
+    mcp: Any,
+    public: Any,
+    archive: SpotDealArchive,
+    bonds: list[BondRef],
+    start: date,
+    end: date,
+    valuations: list[str],
+    basis: str = "recommend",
+    trade_overlay: bool = True,
+) -> tuple[list[dict[str, Any]], list[MissingItem]]:
+    codes = [b.security_id for b in bonds]
+    val_grouped, missing = _fetch_valuations(api, mcp, codes, valuations, start, end)
+
+    trade_map: dict[tuple[str, str], dict[str, Any]] = {}
+    if trade_overlay and public is not None:
+        cov_cache: dict[str, str] = {}
+        has_ib = False
+        for b in bonds:
+            cov = trade_coverage(b, public, cov_cache)
+            if cov == "exchange_daily":
+                try:
+                    for tr in public.exchange_daily(b.security_id):
+                        dt = tr["trade_date"][:10]
+                        if start.isoformat() <= dt <= end.isoformat():
+                            trade_map[(b.security_id, dt)] = {
+                                "trade_net_price": tr.get("close"),
+                                "trade_yield": None,
+                                "trade_volume": tr.get("volume"),
+                                "trade_source": "exchange_daily",
+                            }
+                except PublicSourceError as exc:
+                    missing.append(MissingItem(b.security_id, "trade", str(exc)))
+            elif cov == "interbank_spot":
+                has_ib = True
+
+        if has_ib:
+            try:
+                spot_rows = public.interbank_spot_deal()
+                archive.save(date.today(), spot_rows)
+            except PublicSourceError as exc:
+                missing.append(MissingItem("INTERBANK", "spot_deal", str(exc)))
+            by_name = {b.sec_short_name: b.security_id for b in bonds if b.sec_short_name}
+            for ar in archive.load_range(start, end):
+                sid = by_name.get(str(ar.get("sec_short_name") or ""))
+                if sid:
+                    trade_map[(sid, ar["trade_date"])] = {
+                        "trade_net_price": ar.get("net_price"),
+                        "trade_yield": ar.get("latest_yield"),
+                        "trade_volume": ar.get("volume"),
+                        "trade_source": "interbank_spot",
+                    }
+
+    all_keys = {(sid, dt) for (sid, dt, _) in val_grouped.keys()} | set(trade_map.keys())
+    name_map = {b.security_id: b.sec_short_name for b in bonds}
+    rows: list[dict[str, Any]] = []
+    for sid, dt in sorted(all_keys):
+        row: dict[str, Any] = {
+            "security_id": sid,
+            "sec_short_name": name_map.get(sid, ""),
+            "trade_date": dt,
+            "cb_yield": None,
+            "cb_net_price": None,
+            "cs_yield": None,
+            "cs_net_price": None,
+            "spider_yield": None,
+            "spider_net_price": None,
+            "trade_net_price": None,
+            "trade_yield": None,
+            "trade_volume": None,
+            "trade_source": None,
+            "dev_cb_bp": None,
+            "source": "api",
+            "data_time": dt,
+        }
+        srcs: set[str] = set()
+        for v_name in ("cb", "cs", "spider"):
+            cand = val_grouped.get((sid, dt, v_name))
+            if cand:
+                picked = _pick_val_row(cand, basis)
+                if picked:
+                    row[f"{v_name}_yield"] = to_float(picked.get("valuation_yield"))
+                    row[f"{v_name}_net_price"] = to_float(picked.get("valuation_net_price"))
+                    srcs.add(str(picked.get("_src") or "api"))
+        tr = trade_map.get((sid, dt))
+        if tr:
+            row.update(tr)
+            srcs.add("akshare")
+        if row["trade_yield"] is not None and row["cb_yield"] is not None:
+            row["dev_cb_bp"] = round((row["trade_yield"] - row["cb_yield"]) * 100, 4)
+        row["source"] = ",".join(sorted(srcs)) or "api"
+        rows.append(row)
+    return rows, missing
+
+
 def fetch_snapshots(
     api: Any,
     mcp: Any,
+    public: Any,
+    archive: SpotDealArchive,
     bonds: list[BondRef],
     valuations: list[str],
     basis: str = "recommend",
@@ -1543,75 +1459,58 @@ def fetch_snapshots(
     snaps: dict[str, Snapshot] = {
         b.security_id: Snapshot(b.security_id, b.sec_short_name, {}, {}, None) for b in bonds
     }
-    missing: list[MissingItem] = []
     codes = [b.security_id for b in bonds]
-
-    try:
-        rt_rows = api.realtime_quote(codes)
-        for r in rt_rows:
-            sid = str(r.get("security_id") or "")
-            if sid not in snaps:
-                continue
-            s = snaps[sid]
-            s.values.update(
-                {
-                    "trade_yield": to_float(r.get("broker_trade_yield")),
-                    "trade_net_price": to_float(r.get("broker_trade_net_price")),
-                    "bid_yield": to_float(r.get("broker_bid_yield")),
-                    "ofr_yield": to_float(r.get("broker_ofr_yield")),
-                    "broker_trade_num": to_float(r.get("broker_trade_num")),
-                }
-            )
-            s.source["realtime"] = "api"
-            s.data_time = str(r.get("broker_trade_time") or r.get("broker_issue_time") or "") or s.data_time
-    except ApiError as exc:
-        for sid in codes:
-            missing.append(MissingItem(sid, "realtime", str(exc)))
-
     end_d = date.today()
-    start_d = end_d - timedelta(days=5)
-    for v_name in valuations:
-        v_code = VALUATION_SOURCE_CODES.get(v_name)
-        if v_code is None:
-            continue
-        val_rows: list[dict[str, Any]] = []
-        used_src = "api"
-        if v_name == "cfets":
-            used_src = "mcp"
-            if mcp is not None:
-                try:
-                    val_rows = mcp.valuation(codes, v_code, start_d, end_d)
-                except McpError as exc:
-                    for sid in codes:
-                        missing.append(MissingItem(sid, v_name, str(exc)))
-        else:
-            try:
-                val_rows = api.valuation(codes, v_code, start_d, end_d)
-            except ApiError:
-                val_rows = []
-            if not val_rows and mcp is not None:
-                used_src = "mcp"
-                try:
-                    val_rows = mcp.valuation(codes, v_code, start_d, end_d)
-                except McpError as exc:
-                    for sid in codes:
-                        missing.append(MissingItem(sid, v_name, str(exc)))
+    start_d = end_d - timedelta(days=7)
+    val_grouped, missing = _fetch_valuations(api, mcp, codes, valuations, start_d, end_d)
 
-        grouped: dict[str, list[dict[str, Any]]] = {}
-        for r in val_rows:
-            grouped.setdefault(str(r.get("security_id") or ""), []).append(r)
-        for sid, grp in grouped.items():
-            if sid not in snaps:
-                continue
-            grp.sort(key=lambda x: str(x.get("valuation_date") or ""), reverse=True)
-            picked = _pick_val_row(grp, basis)
-            if not picked:
-                continue
+    latest_by_sid_v: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
+    for (sid, dt, v_name), cand in val_grouped.items():
+        prev = latest_by_sid_v.get((sid, v_name))
+        if prev is None or dt > prev[0]:
+            picked = _pick_val_row(cand, basis)
+            if picked:
+                latest_by_sid_v[(sid, v_name)] = (dt, picked)
+
+    for (sid, v_name), (dt, picked) in latest_by_sid_v.items():
+        if sid in snaps:
             s = snaps[sid]
             s.values[f"{v_name}_yield"] = to_float(picked.get("valuation_yield"))
             s.values[f"{v_name}_net_price"] = to_float(picked.get("valuation_net_price"))
-            s.source[v_name] = used_src
-            s.data_time = s.data_time or str(picked.get("valuation_date") or "")
+            s.source[v_name] = str(picked.get("_src") or "api")
+            s.data_time = s.data_time or dt
+
+    if public is not None:
+        cov_cache: dict[str, str] = {}
+        spot_by_name: dict[str, dict[str, Any]] | None = None
+        for b in bonds:
+            cov = trade_coverage(b, public, cov_cache)
+            s = snaps[b.security_id]
+            if cov == "interbank_spot":
+                if spot_by_name is None:
+                    try:
+                        spot_rows = public.interbank_spot_deal()
+                        archive.save(end_d, spot_rows)
+                        spot_by_name = {r["sec_short_name"]: r for r in spot_rows}
+                    except PublicSourceError as exc:
+                        spot_by_name = {}
+                        missing.append(MissingItem(b.security_id, "trade", str(exc)))
+                hit = spot_by_name.get(b.sec_short_name)
+                if hit:
+                    s.values["trade_yield"] = hit.get("latest_yield")
+                    s.values["trade_net_price"] = hit.get("net_price")
+                    s.source["trade"] = "akshare"
+                    s.data_time = s.data_time or end_d.isoformat()
+            elif cov == "exchange_daily":
+                try:
+                    ex_rows = public.exchange_daily(b.security_id)
+                    ex_rows.sort(key=lambda x: x["trade_date"])
+                    last = ex_rows[-1]
+                    s.values["trade_net_price"] = last.get("close")
+                    s.source["trade"] = "akshare"
+                    s.data_time = s.data_time or last["trade_date"]
+                except PublicSourceError as exc:
+                    missing.append(MissingItem(b.security_id, "trade", str(exc)))
 
     for s in snaps.values():
         ty = s.values.get("trade_yield")
@@ -1624,16 +1523,16 @@ def fetch_snapshots(
 - [ ] **Step 4: 运行测试确认通过并提交**
 
 Run: `python -m pytest tests/test_fetch.py -v`
-Expected: 3 passed
+Expected: 2 passed
 
 ```powershell
 git add bondmon/fetch.py tests/test_fetch.py
-git commit -m "feat: 实现统一取数层与估值 MCP 兜底"
+git commit -m "feat: 实现估值主线与公开成交补充统一取数层"
 ```
 
 ---
 
-### Task 9: 区间分析模块 (`bondmon/analyze.py`)
+### Task 11: 区间分析模块 (`bondmon/analyze.py`)
 
 **Files:**
 - Create: `bondmon/analyze.py`
@@ -1647,21 +1546,18 @@ from __future__ import annotations
 from bondmon.analyze import summarize
 
 
-def test_summarize_computes_change_bp_and_totals():
+def test_summarize_computes_valuation_change_and_trade_totals():
     rows = [
-        {"security_id": "258315.SH", "sec_short_name": "25枣庄01", "trade_date": "2026-12-01", "yield": 2.20, "trading_volume": 1000, "trading_amount": 1020, "dev_cb_bp": 2.0},
-        {"security_id": "258315.SH", "sec_short_name": "25枣庄01", "trade_date": "2026-12-02", "yield": 2.35, "trading_volume": 3000, "trading_amount": 3050, "dev_cb_bp": 6.0},
+        {"security_id": "258315.SH", "sec_short_name": "25枣庄01", "trade_date": "2026-12-01", "cb_yield": 2.20, "trade_volume": 1000, "dev_cb_bp": 2.0},
+        {"security_id": "258315.SH", "sec_short_name": "25枣庄01", "trade_date": "2026-12-02", "cb_yield": 2.35, "trade_volume": 3000, "dev_cb_bp": 6.0},
     ]
     out = summarize(rows)
     assert len(out) == 1
     s = out[0]
-    assert s["first_yield"] == 2.20
-    assert s["last_yield"] == 2.35
+    assert s["first_cb_yield"] == 2.20 and s["last_cb_yield"] == 2.35
     assert s["change_bp"] == 15.0
-    assert s["min_yield"] == 2.20 and s["max_yield"] == 2.35
-    assert s["total_volume"] == 4000.0
-    assert s["total_amount"] == 4070.0
-    assert s["trade_days"] == 2
+    assert s["min_cb_yield"] == 2.20 and s["max_cb_yield"] == 2.35
+    assert s["total_volume"] == 4000.0 and s["trade_days"] == 2
     assert s["avg_dev_cb_bp"] == 4.0
 ```
 
@@ -1673,7 +1569,7 @@ Expected: FAIL (`ModuleNotFoundError: No module named 'bondmon.analyze'`)
 - [ ] **Step 3: 实现 `bondmon/analyze.py`**
 
 ```python
-"""Interval statistics and valuation deviation summary."""
+"""Interval statistics for valuation curves and public trade overlay."""
 from __future__ import annotations
 
 from typing import Any
@@ -1689,25 +1585,24 @@ def summarize(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     summaries: list[dict[str, Any]] = []
     for sid, grp in grouped.items():
         grp_sorted = sorted(grp, key=lambda x: str(x.get("trade_date") or ""))
-        yields = [r["yield"] for r in grp_sorted if r.get("yield") is not None]
+        cb_vals = [r["cb_yield"] for r in grp_sorted if r.get("cb_yield") is not None]
         devs = [r["dev_cb_bp"] for r in grp_sorted if r.get("dev_cb_bp") is not None]
-        vols = [r["trading_volume"] for r in grp_sorted if r.get("trading_volume") is not None]
-        amts = [r["trading_amount"] for r in grp_sorted if r.get("trading_amount") is not None]
-        first_y = yields[0] if yields else None
-        last_y = yields[-1] if yields else None
+        vols = [r["trade_volume"] for r in grp_sorted if r.get("trade_volume") is not None]
+        trade_days = len({r.get("trade_date") for r in grp_sorted if r.get("trade_source")})
+        first_y = cb_vals[0] if cb_vals else None
+        last_y = cb_vals[-1] if cb_vals else None
         change_bp = round((last_y - first_y) * 100, 2) if (first_y is not None and last_y is not None) else None
         summaries.append(
             {
                 "security_id": sid,
                 "sec_short_name": grp_sorted[-1].get("sec_short_name"),
-                "first_yield": first_y,
-                "last_yield": last_y,
+                "first_cb_yield": first_y,
+                "last_cb_yield": last_y,
                 "change_bp": change_bp,
-                "min_yield": min(yields) if yields else None,
-                "max_yield": max(yields) if yields else None,
+                "min_cb_yield": min(cb_vals) if cb_vals else None,
+                "max_cb_yield": max(cb_vals) if cb_vals else None,
                 "total_volume": round(sum(vols), 4) if vols else 0.0,
-                "total_amount": round(sum(amts), 4) if amts else 0.0,
-                "trade_days": len({r.get("trade_date") for r in grp_sorted if r.get("trade_date")}),
+                "trade_days": trade_days,
                 "avg_dev_cb_bp": round(sum(devs) / len(devs), 2) if devs else None,
             }
         )
@@ -1721,12 +1616,12 @@ Expected: 1 passed
 
 ```powershell
 git add bondmon/analyze.py tests/test_analyze.py
-git commit -m "feat: 实现区间统计分析模块"
+git commit -m "feat: 实现估值与成交区间统计模块"
 ```
 
 ---
 
-### Task 10: 监控规则引擎与去重状态机 (`bondmon/monitor.py`)
+### Task 12: 监控规则引擎与去重状态机 (`bondmon/monitor.py`)
 
 **Files:**
 - Create: `bondmon/monitor.py`
@@ -1743,43 +1638,47 @@ from bondmon.models import Snapshot
 from bondmon.monitor import (
     RuleError,
     StateStore,
+    TRADE_METRICS,
     apply_dedup,
     evaluate,
     parse_rule,
+    required_coverage,
     threshold_suspicious,
 )
 
 
-def test_parse_rule_and_suspicious_threshold():
-    r1 = parse_rule("issuer:鲁南发展投资控股(枣庄)集团有限公司 trade_net_price < 100")
-    assert r1.target_kind == "issuer" and r1.op == "<" and r1.threshold == 100.0
-    assert threshold_suspicious(r1) is None
+def test_parse_rule_coverage_and_suspicious():
+    r1 = parse_rule("bond:102480384.IB trade_yield > 3.50")
+    assert r1.metric in TRADE_METRICS
+    assert required_coverage(r1.metric) == {"interbank_spot"}
+    assert required_coverage("trade_net_price") == {"interbank_spot", "exchange_daily"}
+    assert required_coverage("cb_yield") == {"interbank_spot", "exchange_daily", "none"}
 
-    r2 = parse_rule("bond:258315.SH trade_yield >= 240")
+    r2 = parse_rule("bond:258315.SH cb_yield >= 240")
     assert threshold_suspicious(r2) is not None
 
     with pytest.raises(RuleError):
-        parse_rule("bond:258315.SH unknown_metric > 1")
+        parse_rule("bond:258315.SH bid_yield > 2.5")
 
 
 def test_evaluate_missing_and_dedup_state_machine(tmp_path):
-    r = parse_rule("bond:258315.SH trade_yield > 2.40")
-    snap_hit = {"258315.SH": Snapshot("258315.SH", "25枣庄01", {"trade_yield": 2.50}, {"realtime": "api"}, "14:20")}
-    snap_ok = {"258315.SH": Snapshot("258315.SH", "25枣庄01", {"trade_yield": 2.30}, {"realtime": "api"}, "14:25")}
-    snap_miss = {"258315.SH": Snapshot("258315.SH", "25枣庄01", {"trade_yield": None}, {"realtime": "api"}, "14:30")}
+    r = parse_rule("bond:258315.SH cb_net_price < 100")
+    snap_hit = {"258315.SH": Snapshot("258315.SH", "25枣庄01", {"cb_net_price": 99.5}, {"cb": "api"}, "2026-12-18")}
+    snap_ok = {"258315.SH": Snapshot("258315.SH", "25枣庄01", {"cb_net_price": 100.5}, {"cb": "api"}, "2026-12-18")}
+    snap_miss = {"258315.SH": Snapshot("258315.SH", "25枣庄01", {"cb_net_price": None}, {"cb": "api"}, "2026-12-18")}
 
-    ev1 = evaluate([r], snap_hit, {}, {})
+    ev1 = evaluate([r], snap_hit, {})
     n1, st1 = apply_dedup(ev1, {}, dedup=True, now="14:20")
     assert n1[0]["notify_status"] == "first_trigger"
 
     n2, st2 = apply_dedup(ev1, st1, dedup=True, now="14:22")
     assert n2 == []
 
-    ev_ok = evaluate([r], snap_ok, {}, {})
+    ev_ok = evaluate([r], snap_ok, {})
     n3, st3 = apply_dedup(ev_ok, st2, dedup=True, now="14:25")
     assert n3[0]["notify_status"] == "recovered"
 
-    ev_miss = evaluate([r], snap_miss, {}, {})
+    ev_miss = evaluate([r], snap_miss, {})
     assert ev_miss[0]["status"] == "missing"
     n4, _ = apply_dedup(ev_miss, st3, dedup=True, now="14:30")
     assert n4[0]["notify_status"] == "missing"
@@ -1797,7 +1696,7 @@ Expected: FAIL (`ModuleNotFoundError: No module named 'bondmon.monitor'`)
 - [ ] **Step 3: 实现 `bondmon/monitor.py`**
 
 ```python
-"""Monitoring rule parser, evaluator, deduplication state machine, and StateStore."""
+"""Monitoring rule parser, coverage requirement, evaluator, and dedup state machine."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -1809,9 +1708,10 @@ from typing import Any
 
 from bondmon.models import Snapshot
 
-YIELD_METRICS = {"trade_yield", "bid_yield", "ofr_yield", "cb_yield", "cs_yield"}
-PRICE_METRICS = {"trade_net_price", "cb_net_price", "cs_net_price"}
-METRICS = YIELD_METRICS | PRICE_METRICS | {"dev_cb_bp", "trade_count_ratio", "trade_volume_ratio"}
+YIELD_METRICS = {"cb_yield", "cs_yield", "spider_yield", "trade_yield"}
+PRICE_METRICS = {"cb_net_price", "cs_net_price", "spider_net_price", "trade_net_price"}
+TRADE_METRICS = {"trade_yield", "trade_net_price", "dev_cb_bp"}
+METRICS = YIELD_METRICS | PRICE_METRICS | {"dev_cb_bp"}
 OPS = {
     ">": lambda a, b: a > b,
     ">=": lambda a, b: a >= b,
@@ -1835,6 +1735,14 @@ class Rule:
     threshold: float
 
 
+def required_coverage(metric: str) -> set[str]:
+    if metric in ("trade_yield", "dev_cb_bp"):
+        return {"interbank_spot"}
+    if metric == "trade_net_price":
+        return {"interbank_spot", "exchange_daily"}
+    return {"interbank_spot", "exchange_daily", "none"}
+
+
 def parse_rule(text: str) -> Rule:
     m = RULE_RE.match((text or "").strip())
     if not m:
@@ -1855,95 +1763,47 @@ def threshold_suspicious(rule: Rule) -> str | None:
     return None
 
 
-def _metric_value(
-    snap: Snapshot, metric: str, history_avg: dict[str, float]
-) -> tuple[float | None, str | None]:
-    if metric in ("trade_count_ratio", "trade_volume_ratio"):
-        cnt = snap.values.get("broker_trade_num")
-        avg = history_avg.get(snap.security_id)
-        if cnt is None or not avg:
-            return None, "缺少当日实时笔数或近20日均值"
-        note = "按当日实时笔数÷近20日均笔数近似" if metric == "trade_volume_ratio" else None
-        return round(cnt / avg, 4), note
-    return snap.values.get(metric), None
-
-
 def evaluate(
     rules: list[Rule],
     snapshots: dict[str, Snapshot],
     issuer_bonds: dict[str, list[str]],
-    history_avg: dict[str, float],
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for r in rules:
         sids = [r.target] if r.target_kind == "bond" else issuer_bonds.get(r.target, [])
         if not sids:
-            out.append(
-                {
-                    "rule_id": r.rule_id,
-                    "security_id": r.target,
-                    "metric": r.metric,
-                    "value": None,
-                    "threshold": r.threshold,
-                    "op": r.op,
-                    "status": "missing",
-                    "reason": "未展开到存续债",
-                    "source": "none",
-                    "data_time": None,
-                }
-            )
+            out.append({
+                "rule_id": r.rule_id, "security_id": r.target, "metric": r.metric,
+                "value": None, "threshold": r.threshold, "op": r.op,
+                "status": "missing", "reason": "未展开到存续债", "source": "none", "data_time": None,
+            })
             continue
         for sid in sids:
             snap = snapshots.get(sid)
             if snap is None:
-                out.append(
-                    {
-                        "rule_id": r.rule_id,
-                        "security_id": sid,
-                        "metric": r.metric,
-                        "value": None,
-                        "threshold": r.threshold,
-                        "op": r.op,
-                        "status": "missing",
-                        "reason": "未获取到快照数据",
-                        "source": "none",
-                        "data_time": None,
-                    }
-                )
+                out.append({
+                    "rule_id": r.rule_id, "security_id": sid, "metric": r.metric,
+                    "value": None, "threshold": r.threshold, "op": r.op,
+                    "status": "missing", "reason": "未获取到快照数据", "source": "none", "data_time": None,
+                })
                 continue
-            val, note = _metric_value(snap, r.metric, history_avg)
+            val = snap.values.get(r.metric)
             src = ",".join(f"{k}:{v}" for k, v in sorted(snap.source.items())) or "none"
             if val is None:
-                out.append(
-                    {
-                        "rule_id": r.rule_id,
-                        "security_id": sid,
-                        "metric": r.metric,
-                        "value": None,
-                        "threshold": r.threshold,
-                        "op": r.op,
-                        "status": "missing",
-                        "reason": note or f"指标 {r.metric} 为空",
-                        "source": src,
-                        "data_time": snap.data_time,
-                    }
-                )
+                reason = "当日无成交" if r.metric in TRADE_METRICS else f"指标 {r.metric} 为空"
+                out.append({
+                    "rule_id": r.rule_id, "security_id": sid, "metric": r.metric,
+                    "value": None, "threshold": r.threshold, "op": r.op,
+                    "status": "missing", "reason": reason, "source": src, "data_time": snap.data_time,
+                })
                 continue
             hit = OPS[r.op](val, r.threshold)
-            out.append(
-                {
-                    "rule_id": r.rule_id,
-                    "security_id": sid,
-                    "metric": r.metric,
-                    "value": val,
-                    "threshold": r.threshold,
-                    "op": r.op,
-                    "status": "triggered" if hit else "normal",
-                    "reason": note or "",
-                    "source": src,
-                    "data_time": snap.data_time,
-                }
-            )
+            out.append({
+                "rule_id": r.rule_id, "security_id": sid, "metric": r.metric,
+                "value": val, "threshold": r.threshold, "op": r.op,
+                "status": "triggered" if hit else "normal",
+                "reason": "", "source": src, "data_time": snap.data_time,
+            })
     return out
 
 
@@ -1999,12 +1859,12 @@ Expected: 2 passed
 
 ```powershell
 git add bondmon/monitor.py tests/test_monitor.py
-git commit -m "feat: 实现监控规则引擎与去重状态机"
+git commit -m "feat: 实现监控规则引擎、覆盖校验与去重状态机"
 ```
 
 ---
 
-### Task 11: 模板管理 (`bondmon/profiles.py`)
+### Task 13: 模板管理 (`bondmon/profiles.py`)
 
 **Files:**
 - Create: `bondmon/profiles.py`
@@ -2028,12 +1888,11 @@ def _sample_profile(name="鲁南净价监控", last="2026-12-18T14:10:00+08:00")
         "last_used_at": last,
         "targets": {"bonds": [{"security_id": "258315.SH", "sec_short_name": "25枣庄01"}], "issuers": []},
         "window": {"lookback": "3m", "start": None, "end": None},
-        "price_sources": ["broker", "sse"],
-        "kline": "none",
-        "valuations": ["cb"],
+        "valuations": ["cb", "cs"],
         "basis": "recommend",
+        "trade_overlay": "on",
         "outputs": ["md"],
-        "rules": ["bond:258315.SH trade_net_price < 100"],
+        "rules": ["bond:258315.SH cb_net_price < 100"],
         "dedup": "on",
         "quiet_mode": "line",
         "alert_chart": "on",
@@ -2047,7 +1906,7 @@ def test_profile_save_load_list_and_update(tmp_path):
     assert [p["name"] for p in listed] == ["模板 B/1", "模板A"]
 
     loaded = load_profile(tmp_path, "模板 B/1")
-    assert loaded["dedup"] == "on"
+    assert loaded["trade_overlay"] == "on"
 
     updated = update_profile(tmp_path, "模板A", {"dedup": "off"})
     assert updated["dedup"] == "off"
@@ -2055,7 +1914,7 @@ def test_profile_save_load_list_and_update(tmp_path):
 
 def test_validate_profile_missing_field_raises():
     bad = _sample_profile()
-    del bad["targets"]
+    del bad["trade_overlay"]
     with pytest.raises(ValueError):
         validate_profile(bad)
 ```
@@ -2083,10 +1942,9 @@ PROFILE_FIELDS = (
     "last_used_at",
     "targets",
     "window",
-    "price_sources",
-    "kline",
     "valuations",
     "basis",
+    "trade_overlay",
     "outputs",
     "rules",
     "dedup",
@@ -2146,12 +2004,12 @@ Expected: 2 passed
 
 ```powershell
 git add bondmon/profiles.py tests/test_profiles.py
-git commit -m "feat: 实现模板读写与校验"
+git commit -m "feat: 实现 v2 模板读写与校验"
 ```
 
 ---
 
-### Task 12: 多格式渲染层 (`bondmon/render/`)
+### Task 14: 多格式渲染层 (`bondmon/render/`)
 
 **Files:**
 - Create: `bondmon/render/__init__.py`
@@ -2187,8 +2045,8 @@ from bondmon.render.tabular import write_csv, write_json
 
 
 def test_tabular_and_excel_outputs(tmp_path):
-    rows = [{"security_id": "258315.SH", "sec_short_name": "25枣庄01", "trade_date": "2026-12-10", "yield": 2.25, "net_price": 102.3, "trading_volume": 1000, "cb_yield": 2.20, "cs_yield": 2.21, "dev_cb_bp": 5.0, "source": "api", "data_time": "2026-12-10"}]
-    sums = [{"security_id": "258315.SH", "sec_short_name": "25枣庄01", "first_yield": 2.25, "last_yield": 2.25, "change_bp": 0.0, "total_volume": 1000.0}]
+    rows = [{"security_id": "258315.SH", "sec_short_name": "25枣庄01", "trade_date": "2026-12-10", "cb_yield": 2.20, "cb_net_price": 102.4, "cs_yield": 2.21, "trade_net_price": None, "trade_yield": None, "trade_volume": None, "trade_source": None, "dev_cb_bp": None, "source": "api", "data_time": "2026-12-10"}]
+    sums = [{"security_id": "258315.SH", "sec_short_name": "25枣庄01", "first_cb_yield": 2.20, "last_cb_yield": 2.20, "change_bp": 0.0, "total_volume": 0.0}]
 
     csv_p = tmp_path / "data.csv"
     json_p = tmp_path / "data.json"
@@ -2204,21 +2062,19 @@ def test_tabular_and_excel_outputs(tmp_path):
 
 
 def test_markdown_and_html_outputs():
-    md_sum = render_summary([{"security_id": "258315.SH", "sec_short_name": "25枣庄01", "first_yield": 2.2, "last_yield": 2.3, "change_bp": 10.0, "total_volume": 500.0, "avg_dev_cb_bp": 3.0}], [MissingItem("102480384.IB", "history", "无成交")])
-    assert "258315.SH" in md_sum and "102480384.IB" in md_sum
+    md_sum = render_summary([{"security_id": "258315.SH", "sec_short_name": "25枣庄01", "first_cb_yield": 2.2, "last_cb_yield": 2.3, "change_bp": 10.0, "total_volume": 0.0, "avg_dev_cb_bp": None}], [MissingItem("258315.SH", "trade", "无公开成交")])
+    assert "258315.SH" in md_sum and "无公开成交" in md_sum
 
     quiet = render_alerts([], "鲁南净价监控", 12, "14:30")
     assert "14:30 检查 12 只券，无触发" in quiet
 
-    alert = render_alerts([{"security_id": "258315.SH", "metric": "trade_yield", "value": 2.5, "op": ">", "threshold": 2.4, "notify_status": "first_trigger", "source": "realtime:api", "data_time": "14:30"}], "鲁南净价监控", 12, "14:30")
-    assert "first_trigger" in alert and "258315.SH" in alert
-
     html = render_dashboard(
-        [{"security_id": "258315.SH", "sec_short_name": "25枣庄01", "trade_date": "2026-12-10", "yield": 2.25, "net_price": 102.3, "cb_yield": 2.20, "cs_yield": 2.21, "trading_volume": 1000}],
+        [{"security_id": "258315.SH", "sec_short_name": "25枣庄01", "trade_date": "2026-12-10", "cb_yield": 2.20, "cb_net_price": 102.4, "cs_yield": 2.21, "spider_yield": None, "trade_net_price": None, "trade_yield": None, "trade_volume": 0}],
         [{"security_id": "258315.SH", "sec_short_name": "25枣庄01"}],
         "测试看板",
+        coverage_map={"258315.SH": "none"},
     )
-    assert "echarts" in html and "导出 PNG" in html and "chart_258315_SH" in html
+    assert "echarts" in html and "导出 PNG" in html and "chart_258315_SH" in html and "none" in html
 ```
 
 - [ ] **Step 3: 运行测试确认失败**
@@ -2274,11 +2130,11 @@ from bondmon.models import MissingItem
 
 
 def render_summary(summaries: list[dict[str, Any]], missing: list[MissingItem]) -> str:
-    lines = ["# 债券行情与估值分析摘要", "", "| 债券代码 | 简称 | 期初收益率(%) | 期末收益率(%) | 变动(BP) | 成交量 | 均偏离中债(BP) |", "|---|---|---:|---:|---:|---:|---:|"]
+    lines = ["# 债券估值与成交分析摘要", "", "| 债券代码 | 简称 | 期初估值(%) | 期末估值(%) | 变动(BP) | 成交量 | 均偏离中债(BP) |", "|---|---|---:|---:|---:|---:|---:|"]
     for s in summaries:
         lines.append(
             f"| {s.get('security_id')} | {s.get('sec_short_name') or ''} | "
-            f"{s.get('first_yield')} | {s.get('last_yield')} | {s.get('change_bp')} | "
+            f"{s.get('first_cb_yield')} | {s.get('last_cb_yield')} | {s.get('change_bp')} | "
             f"{s.get('total_volume')} | {s.get('avg_dev_cb_bp')} |"
         )
     if missing:
@@ -2339,7 +2195,7 @@ def write_workbook(rows: list[dict[str, Any]], summaries: list[dict[str, Any]], 
 
 `bondmon/render/html.py`：
 ```python
-"""Single-file offline ECharts dashboard with PNG export button."""
+"""Single-file offline ECharts dashboard (valuation lines + public trade overlay + PNG export)."""
 from __future__ import annotations
 
 from html import escape
@@ -2355,14 +2211,21 @@ def _dom_id(sid: str) -> str:
     return "chart_" + re.sub(r"[^0-9A-Za-z_]", "_", sid)
 
 
-def render_dashboard(rows: list[dict[str, Any]], summaries: list[dict[str, Any]], title: str) -> str:
+def render_dashboard(
+    rows: list[dict[str, Any]],
+    summaries: list[dict[str, Any]],
+    title: str,
+    coverage_map: dict[str, str] | None = None,
+) -> str:
     echarts_js = ECHARTS_JS_PATH.read_text(encoding="utf-8")
+    cov = coverage_map or {}
     grouped: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
         sid = str(r.get("security_id") or "")
         if sid:
             grouped.setdefault(sid, []).append(r)
 
+    cov_badges = " | ".join(f"{escape(k)}: {escape(v)}" for k, v in sorted(cov.items()))
     cards_html: list[str] = []
     scripts: list[str] = []
     for sid, grp in grouped.items():
@@ -2370,19 +2233,22 @@ def render_dashboard(rows: list[dict[str, Any]], summaries: list[dict[str, Any]]
         cid = _dom_id(sid)
         name = grp[-1].get("sec_short_name") or sid
         dates = [g.get("trade_date") for g in grp]
-        y_vals = [g.get("yield") for g in grp]
-        p_vals = [g.get("net_price") for g in grp]
-        cb_vals = [g.get("cb_yield") for g in grp]
-        cs_vals = [g.get("cs_yield") for g in grp]
-        vols = [g.get("trading_volume") or 0 for g in grp]
+        cb_y = [g.get("cb_yield") for g in grp]
+        cs_y = [g.get("cs_yield") for g in grp]
+        sp_y = [g.get("spider_yield") for g in grp]
+        cb_p = [g.get("cb_net_price") for g in grp]
+        tr_p = [g.get("trade_net_price") for g in grp]
+        tr_y = [g.get("trade_yield") for g in grp]
+        vols = [g.get("trade_volume") or 0 for g in grp]
+        cov_tag = escape(cov.get(sid, "none"))
         cards_html.append(
-            f'<div class="card"><div class="card-head"><h3>{escape(sid)} {escape(str(name))}</h3>'
+            f'<div class="card"><div class="card-head"><h3>{escape(sid)} {escape(str(name))} <small>[成交覆盖: {cov_tag}]</small></h3>'
             f'<button onclick="exportPng(\'{cid}\', \'{escape(sid)}\')">导出 PNG</button></div>'
             f'<div id="{cid}" class="chart"></div></div>'
         )
         option = {
             "tooltip": {"trigger": "axis", "axisPointer": {"type": "cross"}},
-            "legend": {"data": ["成交收益率", "中债估值", "中证估值", "成交净价", "成交量"]},
+            "legend": {"data": ["中债估值", "中证估值", "上清所估值", "成交收益率", "中债净价", "成交净价", "成交量"]},
             "axisPointer": {"link": [{"xAxisIndex": "all"}]},
             "grid": [{"left": 60, "right": 60, "top": 40, "height": "48%"}, {"left": 60, "right": 60, "top": "66%", "height": "22%"}],
             "xAxis": [{"type": "category", "data": dates, "gridIndex": 0}, {"type": "category", "data": dates, "gridIndex": 1}],
@@ -2392,10 +2258,12 @@ def render_dashboard(rows: list[dict[str, Any]], summaries: list[dict[str, Any]]
                 {"type": "value", "name": "成交量", "gridIndex": 1},
             ],
             "series": [
-                {"name": "成交收益率", "type": "line", "data": y_vals, "xAxisIndex": 0, "yAxisIndex": 0},
-                {"name": "中债估值", "type": "line", "data": cb_vals, "xAxisIndex": 0, "yAxisIndex": 0},
-                {"name": "中证估值", "type": "line", "data": cs_vals, "xAxisIndex": 0, "yAxisIndex": 0},
-                {"name": "成交净价", "type": "line", "data": p_vals, "xAxisIndex": 0, "yAxisIndex": 1},
+                {"name": "中债估值", "type": "line", "data": cb_y, "xAxisIndex": 0, "yAxisIndex": 0},
+                {"name": "中证估值", "type": "line", "data": cs_y, "xAxisIndex": 0, "yAxisIndex": 0},
+                {"name": "上清所估值", "type": "line", "data": sp_y, "xAxisIndex": 0, "yAxisIndex": 0},
+                {"name": "成交收益率", "type": "scatter", "data": tr_y, "xAxisIndex": 0, "yAxisIndex": 0},
+                {"name": "中债净价", "type": "line", "data": cb_p, "xAxisIndex": 0, "yAxisIndex": 1},
+                {"name": "成交净价", "type": "line", "data": tr_p, "xAxisIndex": 0, "yAxisIndex": 1},
                 {"name": "成交量", "type": "bar", "data": vols, "xAxisIndex": 1, "yAxisIndex": 2},
             ],
         }
@@ -2405,10 +2273,12 @@ def render_dashboard(rows: list[dict[str, Any]], summaries: list[dict[str, Any]]
     return (
         f"<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'><title>{escape(title)}</title>"
         "<style>body{font-family:system-ui,sans-serif;background:#f5f6f8;margin:20px;}"
+        ".meta{color:#555;font-size:13px;margin-bottom:14px;}"
         ".card{background:#fff;border-radius:8px;padding:16px;margin-bottom:20px;box-shadow:0 1px 4px rgba(0,0,0,.08);}"
         ".card-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;}"
         ".chart{width:100%;height:460px;}button{padding:6px 12px;cursor:pointer;}</style></head><body>"
         f"<h2>{escape(title)}</h2>"
+        f"<div class='meta'>成交覆盖说明：{cov_badges or '估值主线'}</div>"
         + "\n".join(cards_html)
         + f"<script>{echarts_js}</script>"
         + "<script>const charts={}; function exportPng(id,name){const url=charts[id].getDataURL({type:'png',pixelRatio:2,backgroundColor:'#fff'});const a=document.createElement('a');a.href=url;a.download=name+'.png';a.click();}"
@@ -2424,12 +2294,12 @@ Expected: 2 passed
 
 ```powershell
 git add bondmon/render tests/test_render.py
-git commit -m "feat: 实现 CSV/JSON、Markdown、Excel 与离线 HTML 看板渲染"
+git commit -m "feat: 实现 CSV/JSON、Markdown、Excel 与离线 HTML 估值看板"
 ```
 
 ---
 
-### Task 13: CLI 主入口 (`bondmon/cli.py`)
+### Task 15: CLI 主入口 (`bondmon/cli.py`)
 
 **Files:**
 - Create: `bondmon/cli.py`
@@ -2441,11 +2311,11 @@ git commit -m "feat: 实现 CSV/JSON、Markdown、Excel 与离线 HTML 看板渲
 from __future__ import annotations
 
 import json
-import pytest
 
 from bondmon.cli import main
 from bondmon.config import CredentialError
 from bondmon.models import BondRef, Snapshot
+from bondmon.resolve import Resolution
 
 
 def test_cli_credential_error_returns_exit_3(monkeypatch, capsys):
@@ -2458,49 +2328,49 @@ def test_cli_credential_error_returns_exit_3(monkeypatch, capsys):
     assert out["ok"] is False
 
 
-def test_cli_precheck_returns_2_on_ambiguity(monkeypatch, capsys):
+def test_cli_precheck_blocks_uncovered_trade_metric(monkeypatch, capsys):
     monkeypatch.setattr("bondmon.cli.load_credentials", lambda *a, **k: type("C", (), {"app_key": "k", "app_secret": "s", "origin": "env"})())
     monkeypatch.setattr("bondmon.cli.DmApi", lambda creds: object())
     monkeypatch.setattr("bondmon.cli.McpClient", lambda creds: object())
+    monkeypatch.setattr("bondmon.cli.PublicSource", lambda: object())
+    monkeypatch.setattr("bondmon.cli.resolve_targets", lambda *a, **k: Resolution([BondRef("258315.SH", "25枣庄01")], [], []))
+    monkeypatch.setattr("bondmon.cli.trade_coverage", lambda b, p, c: "none")
+    monkeypatch.setattr("bondmon.cli.fetch_snapshots", lambda *a, **k: ({"258315.SH": Snapshot("258315.SH", "25枣庄01", {"cb_yield": 2.2}, {"cb": "api"}, "2026-12-18")}, []))
 
-    from bondmon.models import Ambiguity
-    from bondmon.resolve import Resolution
-    monkeypatch.setattr("bondmon.cli.resolve_targets", lambda *a, **k: Resolution([], [], [Ambiguity("multiple", "25枣庄", [{"security_id": "258315.SH"}], "多候选")]))
-
-    rc = main(["precheck", "--bonds", "25枣庄", "--rules", "bond:258315.SH trade_yield > 2.4"])
+    rc = main(["precheck", "--bonds", "258315.SH", "--rules", "bond:258315.SH trade_yield > 2.4"])
     assert rc == 2
     out = json.loads(capsys.readouterr().out)
-    assert out["ok"] is False and len(out["ambiguities"]) == 1
+    assert out["ok"] is False
+    assert out["ambiguities"][0]["kind"] == "no_permission"
 
 
-def test_cli_monitor_quiet_line_and_fetch_outputs(monkeypatch, tmp_path, capsys):
+def test_cli_monitor_and_fetch_outputs(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr("bondmon.cli.BASE_DIR", tmp_path)
     monkeypatch.setattr("bondmon.cli.load_credentials", lambda *a, **k: type("C", (), {"app_key": "k", "app_secret": "s", "origin": "env"})())
     monkeypatch.setattr("bondmon.cli.DmApi", lambda creds: object())
     monkeypatch.setattr("bondmon.cli.McpClient", lambda creds: object())
+    monkeypatch.setattr("bondmon.cli.PublicSource", lambda: object())
 
     from bondmon.profiles import save_profile
     save_profile(tmp_path / "profiles", {
         "name": "测试模板", "mode": "schedule", "created_at": "t", "last_used_at": "t",
         "targets": {"bonds": [{"security_id": "258315.SH", "sec_short_name": "25枣庄01"}], "issuers": []},
-        "window": {"lookback": "3m", "start": None, "end": None}, "price_sources": ["broker"],
-        "kline": "none", "valuations": ["cb"], "basis": "recommend", "outputs": ["md"],
-        "rules": ["bond:258315.SH trade_yield > 3.0"], "dedup": "on", "quiet_mode": "line", "alert_chart": "off",
+        "window": {"lookback": "3m", "start": None, "end": None}, "valuations": ["cb"],
+        "basis": "recommend", "trade_overlay": "off", "outputs": ["md"],
+        "rules": ["bond:258315.SH cb_yield > 3.0"], "dedup": "on", "quiet_mode": "line", "alert_chart": "off",
     })
-    monkeypatch.setattr("bondmon.cli.fetch_snapshots", lambda *a, **k: ({"258315.SH": Snapshot("258315.SH", "25枣庄01", {"trade_yield": 2.2}, {"realtime": "api"}, "14:30")}, []))
+    monkeypatch.setattr("bondmon.cli.fetch_snapshots", lambda *a, **k: ({"258315.SH": Snapshot("258315.SH", "25枣庄01", {"cb_yield": 2.2}, {"cb": "api"}, "2026-12-18")}, []))
 
     rc = main(["monitor", "--profile", "测试模板"])
     assert rc == 0
-    out = json.loads(capsys.readouterr().out)
-    assert "无触发" in out["markdown"]
+    assert "无触发" in json.loads(capsys.readouterr().out)["markdown"]
 
-    from bondmon.resolve import Resolution
     monkeypatch.setattr("bondmon.cli.resolve_targets", lambda *a, **k: Resolution([BondRef("258315.SH", "25枣庄01")], [], []))
-    monkeypatch.setattr("bondmon.cli.fetch_history", lambda *a, **k: ([{"security_id": "258315.SH", "sec_short_name": "25枣庄01", "trade_date": "2026-12-10", "yield": 2.25, "net_price": 102.3, "trading_volume": 1000, "trading_amount": 1020, "cb_yield": 2.2, "cs_yield": 2.21, "dev_cb_bp": 5.0, "source": "api", "data_time": "2026-12-10"}], []))
+    monkeypatch.setattr("bondmon.cli.trade_coverage", lambda b, p, c: "none")
+    monkeypatch.setattr("bondmon.cli.fetch_history", lambda *a, **k: ([{"security_id": "258315.SH", "sec_short_name": "25枣庄01", "trade_date": "2026-12-10", "cb_yield": 2.25, "cb_net_price": 102.3, "cs_yield": None, "spider_yield": None, "trade_net_price": None, "trade_yield": None, "trade_volume": None, "trade_source": None, "dev_cb_bp": None, "source": "api", "data_time": "2026-12-10"}], []))
     rc2 = main(["fetch", "--bonds", "258315.SH", "--lookback", "3m", "--outputs", "csv,json,md"])
     assert rc2 == 0
-    out2 = json.loads(capsys.readouterr().out)
-    assert len(out2["files"]) == 3
+    assert len(json.loads(capsys.readouterr().out)["files"]) == 3
 ```
 
 - [ ] **Step 2: 运行测试确认失败**
@@ -2518,14 +2388,23 @@ import argparse
 from datetime import date, datetime, timedelta
 import json
 from pathlib import Path
-import sys
 from typing import Any
 
 from bondmon.analyze import summarize
 from bondmon.config import CredentialError, load_credentials
+from bondmon.coverage import trade_coverage
 from bondmon.fetch import fetch_history, fetch_snapshots
 from bondmon.models import Ambiguity, BondRef
-from bondmon.monitor import RuleError, StateStore, apply_dedup, evaluate, parse_rule, threshold_suspicious
+from bondmon.monitor import (
+    RuleError,
+    StateStore,
+    TRADE_METRICS,
+    apply_dedup,
+    evaluate,
+    parse_rule,
+    required_coverage,
+    threshold_suspicious,
+)
 from bondmon.profiles import list_profiles, load_profile, save_profile, update_profile
 from bondmon.render.excel import write_workbook
 from bondmon.render.html import render_dashboard
@@ -2534,6 +2413,7 @@ from bondmon.render.tabular import write_csv, write_json
 from bondmon.resolve import resolve_targets
 from bondmon.sources.api import DmApi
 from bondmon.sources.mcp import McpClient
+from bondmon.sources.public import PublicSource, SpotDealArchive
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 LOOKBACK_DAYS = {"1m": 30, "3m": 90, "6m": 180, "1y": 365}
@@ -2573,10 +2453,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_fetch.add_argument("--start", default=None)
     p_fetch.add_argument("--end", default=None)
     p_fetch.add_argument("--lookback", default="3m")
-    p_fetch.add_argument("--price-sources", default="broker,sse,szse")
-    p_fetch.add_argument("--kline", default="none")
     p_fetch.add_argument("--valuations", default="cb,cs")
     p_fetch.add_argument("--basis", default="recommend")
+    p_fetch.add_argument("--trade-overlay", choices=("on", "off"), default="on")
     p_fetch.add_argument("--outputs", default="csv,html")
 
     p_pre = sub.add_parser("precheck", parents=[common])
@@ -2613,8 +2492,7 @@ def main(argv: list[str] | None = None) -> int:
             _emit({"ok": True, "profile": load_profile(pdir, args.name)})
             return 0
         if args.paction == "save":
-            p = json.loads(args.json)
-            path = save_profile(pdir, p)
+            path = save_profile(pdir, json.loads(args.json))
             _emit({"ok": True, "path": str(path)})
             return 0
         if args.paction == "update":
@@ -2630,6 +2508,8 @@ def main(argv: list[str] | None = None) -> int:
 
     api = DmApi(creds)
     mcp = McpClient(creds)
+    public = PublicSource()
+    archive = SpotDealArchive(BASE_DIR / "state" / "spot_deal")
 
     if args.cmd == "resolve":
         res = resolve_targets(api, mcp, _split_csv(args.bonds), _split_csv(args.issuers))
@@ -2653,13 +2533,36 @@ def main(argv: list[str] | None = None) -> int:
                     ambs.append(Ambiguity("suspicious_threshold", raw, [], warn))
             except RuleError as exc:
                 ambs.append(Ambiguity("not_found", raw, [], str(exc)))
+
         res = resolve_targets(api, mcp, _split_csv(args.bonds), _split_csv(args.issuers))
         ambs.extend(res.ambiguities)
         all_bonds = list({b.security_id: b for b in (res.bonds + [b for i in res.issuers for b in i.bonds])}.values())
+
+        cov_cache: dict[str, str] = {}
+        for r in parsed_rules:
+            if r.metric in TRADE_METRICS:
+                need = required_coverage(r.metric)
+                target_bonds = [b for b in all_bonds if b.security_id == r.target] if r.target_kind == "bond" else [
+                    b for i in res.issuers if i.name == r.target for b in i.bonds
+                ]
+                for tb in target_bonds:
+                    cov = trade_coverage(tb, public, cov_cache)
+                    if cov not in need:
+                        ambs.append(
+                            Ambiguity(
+                                "no_permission",
+                                tb.security_id,
+                                [],
+                                f"当前数据源无该券成交数据（覆盖等级 {cov}），不能监控指标 {r.metric}",
+                            )
+                        )
+
         if all_bonds and not ambs:
-            _, missing = fetch_snapshots(api, mcp, all_bonds, _split_csv(args.valuations), args.basis)
+            _, missing = fetch_snapshots(api, mcp, public, archive, all_bonds, _split_csv(args.valuations), args.basis)
             for m in missing:
-                ambs.append(Ambiguity("no_permission", m.security_id, [], f"{m.item}: {m.reason}"))
+                if m.item != "trade":
+                    ambs.append(Ambiguity("no_permission", m.security_id, [], f"{m.item}: {m.reason}"))
+
         _emit({
             "ok": not ambs,
             "resolved": {
@@ -2678,9 +2581,11 @@ def main(argv: list[str] | None = None) -> int:
         all_bonds = list({b.security_id: b for b in (res.bonds + [b for i in res.issuers for b in i.bonds])}.values())
         start_d, end_d = _parse_window(args.start, args.end, args.lookback)
         rows, missing = fetch_history(
-            api, mcp, all_bonds, start_d, end_d, _split_csv(args.price_sources), _split_csv(args.valuations), args.basis
+            api, mcp, public, archive, all_bonds, start_d, end_d,
+            _split_csv(args.valuations), args.basis, args.trade_overlay == "on",
         )
         sums = summarize(rows)
+        cov_map = {b.security_id: trade_coverage(b, public, {}) for b in all_bonds} if args.trade_overlay == "on" else {}
         run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
         out_dir = BASE_DIR / "output" / run_id
         files: list[str] = []
@@ -2699,7 +2604,7 @@ def main(argv: list[str] | None = None) -> int:
         if "html" in outs:
             html_p = out_dir / "dashboard.html"
             html_p.parent.mkdir(parents=True, exist_ok=True)
-            html_p.write_text(render_dashboard(rows, sums, f"债券价格成交量看板 ({run_id})"), encoding="utf-8")
+            html_p.write_text(render_dashboard(rows, sums, f"债券估值与成交看板 ({run_id})", cov_map), encoding="utf-8")
             files.append(str(html_p))
         _emit({"ok": True, "run_id": run_id, "files": files, "summaries": sums, "missing": [m.__dict__ for m in missing]})
         return 0
@@ -2716,9 +2621,9 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 issuer_map[iss["name"]] = []
         unique_bonds = list({b.security_id: b for b in bonds}.values())
-        snaps, _ = fetch_snapshots(api, mcp, unique_bonds, prof.get("valuations", ["cb"]), prof.get("basis", "recommend"))
+        snaps, _ = fetch_snapshots(api, mcp, public, archive, unique_bonds, prof.get("valuations", ["cb"]), prof.get("basis", "recommend"))
         rules = [parse_rule(r) for r in prof.get("rules", [])]
-        evals = evaluate(rules, snaps, issuer_map, {})
+        evals = evaluate(rules, snaps, issuer_map)
         now_s = datetime.now().strftime("%H:%M")
         store = StateStore(BASE_DIR / "state")
         prev = store.load(prof["name"])
@@ -2742,12 +2647,12 @@ Expected: 3 passed
 
 ```powershell
 git add bondmon/cli.py tests/test_cli.py
-git commit -m "feat: 实现 CLI 主入口与子命令"
+git commit -m "feat: 实现 v2 CLI 主入口与 precheck 覆盖校验"
 ```
 
 ---
 
-### Task 14: 编写对话协议 `SKILL.md`
+### Task 16: 编写对话协议 `SKILL.md`
 
 **Files:**
 - Create: `SKILL.md`
@@ -2757,12 +2662,12 @@ git commit -m "feat: 实现 CLI 主入口与子命令"
 ```markdown
 ---
 name: bondprice-monitor
-description: 债券取数、价格成交量看板与定时阈值监控技能。当用户提到查询债券/发行人成交价、估值走势、价格成交量看板，或设置/执行债券收益率与净价定时监控提醒时触发。
+description: 债券估值取数、价格成交量看板与定时阈值监控技能。当用户提到查询债券/发行人估值走势、公开成交叠加看板，或设置/执行债券收益率与净价定时监控提醒时触发。
 ---
 
 # Bondprice-monitor 对话协议
 
-所有取数、计算、规则判断与渲染均由 `python -m bondmon` 完成；本技能只负责自然语言意图识别、批量提问引导与参数映射。
+所有取数、覆盖判定、计算、规则判断与渲染均由 `python -m bondmon` 完成；本技能只负责自然语言意图识别、批量提问引导与参数映射。
 
 ## 1. 意图识别
 
@@ -2781,23 +2686,23 @@ description: 债券取数、价格成交量看板与定时阈值监控技能。�
 
 先运行 `python -m bondmon profile list`。若已有模板，先发起一次提问：
 - **直接复用最近模板**（展示名称与摘要）
-- **基于模板修改部分项**（多选：标的 / 时间区间 / 价源 / 估值源与口径 / 产物 / 监控规则）
+- **基于模板修改部分项**（多选：标的 / 时间区间 / 估值源与口径 / 是否叠加成交 / 产物 / 监控规则）
 - **新建配置**
 
 ## 4. 一次性模式（once）批量提问
 
 若新建配置，使用提问工具一次性批量询问以下 4 项（时间区间每次必问）：
 1. **时间区间**：`1m`（近1个月）/ `3m`（近3个月）/ `6m`（近6个月）/ `1y`（近1年）/ 自定义起止日期
-2. **价源范围**（多选）：`broker`（市场报价）/ `sse`（上交所）/ `sh_fixed`（上固收）/ `szse`（深交所）
-3. **估值源与口径**：`cb`（中债）/ `cs`（中证）/ `spider`（上清所）+ `recommend`（推荐）/ `ytm`（到期）/ `yte`（行权）
+2. **估值源与口径**：`cb`（中债）/ `cs`（中证）/ `spider`（上清所）/ `cfets`（CFETS）+ `recommend`（推荐）/ `ytm`（到期）/ `yte`（行权）
+3. **是否叠加公开成交**：`on`（叠加，尽力而为）/ `off`（仅估值）
 4. **产物形态**（多选）：`csv`、`json`、`html`（交互看板，可导出PNG）、`md`（分析摘要）、`xlsx`（Excel）
 
-执行：`python -m bondmon fetch --bonds ... --issuers ... --lookback ... --price-sources ... --valuations ... --basis ... --outputs ...`
+执行：`python -m bondmon fetch --bonds ... --issuers ... --lookback ... --valuations ... --basis ... --trade-overlay ... --outputs ...`
 
 ## 5. 定时监控模式（schedule）先消歧再布置
 
 1. **预检**：先调用 `python -m bondmon precheck --bonds ... --issuers ... --rules "..."`。
-2. **消歧**：若退出码为 `2`，把 `ambiguities` 合并为**一次**提问工具批量选择消除，并重新运行 `precheck`，直到返回 `ok: true`。
+2. **消歧**：若退出码为 `2`（含标的多候选、未找到、阈值可疑、或成交类指标 `no_permission`），把 `ambiguities` 合并为**一次**提问工具批量选择消除，并重新运行 `precheck`，直到返回 `ok: true`。若目标券无成交数据覆盖，提示用户改用估值指标或更换标的，**禁止保存模板**。
 3. **确认监控选项**（一次批量提问）：
    - 去重：`on`（仅首次触发和恢复正常时提醒）/ `off`（每次触发都提醒）
    - 无触发输出：`line`（单行心跳）/ `summary`（全量快照）
@@ -2807,7 +2712,7 @@ description: 债券取数、价格成交量看板与定时阈值监控技能。�
 
 ## 6. 定时触发运行
 
-直接运行 `python -m bondmon monitor --profile <模板名>`。**全程不提问**；若出现异常，直接输出“需人工确认（原因）”并标为数据缺失。
+直接运行 `python -m bondmon monitor --profile <模板名>`。**全程不提问**；若出现异常或当日无成交，直接输出“需人工确认（原因）”或“当日无成交”，标为数据缺失。
 
 ## 7. 自然语言 → CLI 参数对照
 
@@ -2816,31 +2721,31 @@ description: 债券取数、价格成交量看板与定时阈值监控技能。�
 | “25枣庄01” / “258315.SH” | `--bonds` |
 | “鲁南发展名下的债” | `--issuers` |
 | “近三个月” / “今年以来” | `--lookback 3m` / `--start YYYY-01-01` |
-| “只看交易所” | `--price-sources sse,sh_fixed,szse` |
-| “叠加中债估值、行权口径” | `--valuations cb --basis yte` |
-| “收益率高于2.4%提醒” | `--rules "bond:... trade_yield > 2.4"` |
+| “看中债和中证估值、行权口径” | `--valuations cb,cs --basis yte` |
+| “叠加公开成交” / “只看估值” | `--trade-overlay on` / `--trade-overlay off` |
+| “中债估值净价低于100提醒” | `--rules "bond:... cb_net_price < 100"` |
 ```
 
 - [ ] **Step 2: 提交 `SKILL.md`**
 
 ```powershell
 git add SKILL.md
-git commit -m "docs: 添加 SKILL.md 对话协议"
+git commit -m "docs: 添加 v2 SKILL.md 对话协议"
 ```
 
 ---
 
-### Task 15: 编写用户手册 `README.md`
+### Task 17: 编写用户手册 `README.md`
 
 **Files:**
 - Create: `README.md`
 
-- [ ] **Step 1: 创建 `README.md`（含参数表、自然语言对照、4 个提示词案例与产物说明）**
+- [ ] **Step 1: 创建 `README.md`**
 
 ```markdown
 # Bondprice-monitor
 
-基于 DM PythonAPI（主力）与 DM 远程 MCP（兜底）的债券价格成交量看板及阈值监控 Skill。
+基于 DM PythonAPI（估值主力）、DM 远程 MCP（兜底）与 `akshare`（公开成交补充）的债券估值看板与阈值监控 Skill。
 
 ## 环境准备
 
@@ -2850,7 +2755,15 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-凭据读取优先级：`INNO_APP_KEY` / `INNO_APP_SECRET` 环境变量 > 项目根 `.env`（参考 `.env.example`）> 命令行 `--app-key` / `--app-secret`（兜底，不落盘）。
+凭据读取优先级：`INNO_APP_KEY` / `INNO_APP_SECRET` 环境变量 > 项目根 `.env`（参考 `.env.example`）> 命令行 `--app-key` / `--app-secret`（兜底，仅当次运行有效，不落盘）。
+
+## 数据覆盖说明
+
+| 债券类型 | 估值（中债/中证/上清所/CFETS） | 公开成交覆盖等级 | 说明 |
+|---|---|---|---|
+| 银行间债（`.IB`） | ✅ 全支持 | `interbank_spot` | `bond_spot_deal` 当日快照（最新收益率、净价），历史需逐日运行归档 |
+| 交易所公募债（`.SH`/`.SZ`） | ✅ 全支持 | `exchange_daily` | 新浪日线收盘净价与成交量（无成交收益率） |
+| 交易所私募 / 上固收等 | ✅ 全支持 | `none` | 公开渠道无成交数据，禁止设置成交类监控规则 |
 
 ## CLI 参数与自然语言对照表
 
@@ -2859,26 +2772,25 @@ pip install -r requirements.txt
 | `--bonds` | 代码或简称，逗号分隔 | “25枣庄01”“258315.SH,102480384.IB” |
 | `--issuers` | 发行人全称或简称 | “鲁南发展名下的债” |
 | `--lookback` / `--start` `--end` | `1m`/`3m`/`6m`/`1y` 或日期 | “近三个月”“2026-10-01 到今天” |
-| `--price-sources` | `broker`,`sse`,`sh_fixed`,`szse` | “只看交易所成交” |
-| `--kline` | `none`,`1m`,`5m`,`15m`,`30m`,`60m`,`1d` | “看今天 5 分钟走势” |
-| `--valuations` | `cb`,`cs`,`spider`,`cfets` | “叠加中债和中证估值” |
+| `--valuations` | `cb`,`cs`,`spider`,`cfets` | “看中债和中证估值” |
 | `--basis` | `recommend`,`ytm`,`yte` | “按行权口径” |
+| `--trade-overlay` | `on`,`off` | “叠加公开成交”“只看估值” |
 | `--outputs` | `csv`,`json`,`html`,`md`,`xlsx` | “出交互看板和 Excel” |
-| `--rules` | `<bond\|issuer>:标的 指标 比较符 阈值` | “成交收益率高于 2.4% 提醒” |
+| `--rules` | `<bond\|issuer>:标的 指标 比较符 阈值` | “中债估值净价低于 100 提醒” |
 | `--dedup` | `on`,`off` | “只在首次触发和恢复正常时提醒” |
 | `--quiet-mode` | `line`,`summary` | “没触发就回一行” |
 | `--alert-chart` | `on`,`off` | “告警附走势图” |
 
 ## 自然语言提示词案例与产物效果
 
-1. **一次性单券分析**：`用 bondprice-monitor 查 25枣庄01 近三个月走势，出看板和摘要`  
-   产物：`output/<run_id>/dashboard.html`（收益率+中债/中证估值+净价双轴与成交量柱图，支持右上角导出 PNG）、`summary.md`。
-2. **一次性主体全量导出**：`用 bondprice-monitor 看鲁南发展名下所有债，近半年，导出 Excel 和 CSV`  
+1. **一次性单券估值看板**：`用 bondprice-monitor 查 25枣庄01 近三个月估值走势，出看板和摘要`  
+   产物：`output/<run_id>/dashboard.html`（中债/中证估值收益率+净价双轴，顶部显示覆盖说明，支持导出 PNG）、`summary.md`。
+2. **一次性主体全量导出**：`用 bondprice-monitor 看鲁南发展名下所有债，近三个月，叠加公开成交，导出 Excel 和 CSV`  
    产物：`workbook.xlsx`（明细 + 区间统计双 Sheet）、`data.csv`。
-3. **定时单券收益率监控**：`每天用 bondprice-monitor 监控 258315.SH 成交收益率高于 2.40% 时提醒`  
-   效果：先预检消歧并固化模板；无触发输出单行心跳，越线输出告警卡片。
-4. **定时主体净价 + 去重监控**：`定时用 bondprice-monitor 监控鲁南发展名下所有债净价低于 100 元，只在首次触发和恢复时提醒`  
-   效果：按模板展开存续债并记录 `state/<模板>.json`，连续越线不重复打扰，恢复正常时再通知一次。
+3. **定时银行间券成交收益率监控**：`每天用 bondprice-monitor 监控 102480384.IB 成交收益率高于 3.50% 时提醒`  
+   效果：预检校验 `interbank_spot` 覆盖通过后固化模板；运行时匹配当日银行间快照，无触发回单行心跳。
+4. **定时主体估值净价 + 去重监控**：`定时用 bondprice-monitor 监控鲁南发展名下所有债中债净价低于 100 元，只在首次触发和恢复时提醒`  
+   效果：展开存续债并记录 `state/<模板>.json`，连续越线不重复打扰，恢复正常时再通知一次。
 
 ## 看板效果图
 
@@ -2889,12 +2801,12 @@ pip install -r requirements.txt
 
 ```powershell
 git add README.md
-git commit -m "docs: 添加 README 参数表与使用案例"
+git commit -m "docs: 添加 v2 README 参数表、覆盖说明与使用案例"
 ```
 
 ---
 
-### Task 16: 端到端实测冒烟、看板截图与收尾
+### Task 18: 端到端实测冒烟、看板截图与收尾
 
 **Files:**
 - Create: `docs/assets/dashboard.png`
@@ -2904,23 +2816,30 @@ git commit -m "docs: 添加 README 参数表与使用案例"
 Run: `python -m pytest -v`
 Expected: 全部测试通过。
 
-- [ ] **Step 2: 实测一次性全产物流程与定时去重冒烟**
+- [ ] **Step 2: 实测一次性全产物流程与 precheck 覆盖对照**
 
 Run (PowerShell):
 ```powershell
 python -m bondmon fetch --issuers "鲁南发展投资控股(枣庄)集团有限公司" --lookback 3m --outputs csv,json,html,md,xlsx
+python -m bondmon precheck --bonds 102480384.IB --rules "bond:102480384.IB trade_yield > 3.5"
+python -m bondmon precheck --bonds 258315.SH --rules "bond:258315.SH trade_yield > 2.4"
 ```
-Expected: 返回 `"ok": true`，生成 `data.csv`、`data.json`、`dashboard.html`、`summary.md`、`workbook.xlsx` 共 5 个文件。
+Expected:
+- `fetch` 返回 `"ok": true`，生成 5 个产物文件；
+- `102480384.IB` 的 `precheck` 返回 `"ok": true`（退出码 0）；
+- `258315.SH` 的 `precheck` 返回 `"ok": false` 且包含 `"kind": "no_permission"`（退出码 2）。
 
-保存测试监控模板并连续运行两次 `monitor`：
+- [ ] **Step 3: 实测定时去重冒烟**
+
+Run (PowerShell):
 ```powershell
-python -m bondmon profile save --json '{"name":"冒烟净价监控","mode":"schedule","created_at":"2026-12-18T14:00:00+08:00","last_used_at":"2026-12-18T14:00:00+08:00","targets":{"bonds":[{"security_id":"258315.SH","sec_short_name":"25枣庄01"}],"issuers":[]},"window":{"lookback":"3m","start":null,"end":null},"price_sources":["broker","sse"],"kline":"none","valuations":["cb"],"basis":"recommend","outputs":["md"],"rules":["bond:258315.SH trade_net_price < 200"],"dedup":"on","quiet_mode":"line","alert_chart":"off"}'
+python -m bondmon profile save --json '{"name":"冒烟净价监控","mode":"schedule","created_at":"2026-12-18T14:00:00+08:00","last_used_at":"2026-12-18T14:00:00+08:00","targets":{"bonds":[{"security_id":"258315.SH","sec_short_name":"25枣庄01"}],"issuers":[]},"window":{"lookback":"3m","start":null,"end":null},"valuations":["cb"],"basis":"recommend","trade_overlay":"off","outputs":["md"],"rules":["bond:258315.SH cb_net_price < 200"],"dedup":"on","quiet_mode":"line","alert_chart":"off"}'
 python -m bondmon monitor --profile 冒烟净价监控
 python -m bondmon monitor --profile 冒烟净价监控
 ```
 Expected: 第一次 `notify` 包含 `first_trigger`；第二次 `notify` 为空（去重抑制），`state/冒烟净价监控.json` 已落盘。
 
-- [ ] **Step 3: 用 Chrome headless 截取看板样例图并提交**
+- [ ] **Step 4: 用 Chrome headless 截取看板样例图并提交**
 
 Run (PowerShell，将 `<run_id>` 替换为 Step 2 实际生成的目录名):
 ```powershell

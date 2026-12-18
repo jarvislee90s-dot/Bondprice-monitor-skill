@@ -59,7 +59,7 @@
 - **读取顺序**（优先级由高到低）：
   1. **进程环境变量**：DM 云端自动注入时走此路径；
   2. **项目根目录 `.env`**：本地开发使用 `python-dotenv` 加载，**不覆盖**已存在的进程环境变量；
-  3. **CLI 参数**：`--app-key` / `--app-secret`，仅在前两者均未提供时使用。
+  3. **CLI 参数（兜底）**：`--app-key` / `--app-secret` 是**向用户索取凭据的兜底**，只有前两处都没有时才允许。agent 必须先用提问工具明示风险并取得确认，选项为：①我去配置环境变量或 `.env`（推荐）②本次在对话中提供（已知风险）。风险说明须包含：key 会出现在对话记录、命令行和进程列表里，云端平台日志也可能记录；泄露后需要找 DM 重置 AppSecret。用户提供的 key 只用于当次运行，**不得写入** `profiles/`、`state/`、`output/` 或 `.env`。CLI 检测到凭据来自命令行参数时，向 `stderr` 输出风险提示，提示内容不含 key 值。
 - **缺失处理**：三处均未获取到有效凭据时立即报错退出，提示上述三种配置方式，**严禁在日志或报错中回显任何密钥值**。
 - **安全约束**：`.env` 与 `.env.*` 已加入 `.gitignore`，仓库仅提交 `.env.example`。
 
@@ -78,7 +78,7 @@ E:\LLMproject\Github\Bondprice-monitor\
 ├── bondmon/
 │   ├── __init__.py
 │   ├── __main__.py
-│   ├── cli.py                # 入口：python -m bondmon <resolve|fetch|analyze|render|monitor|profile>
+│   ├── cli.py                # 入口：python -m bondmon <resolve|fetch|precheck|monitor|profile>（precheck 用于定时任务预检消歧，对应 §6.4）
 │   ├── config.py             # 凭据读取：进程环境变量 > 项目根 .env（python-dotenv，不覆盖已有环境变量）> CLI --app-key/--app-secret；严禁打印凭据
 │   ├── sources/
 │   │   ├── api.py            # PythonAPI 封装：自动分批（5 只 / 200 只）、按跨度切窗、指数退避重试

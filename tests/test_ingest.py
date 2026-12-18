@@ -6,7 +6,9 @@ from bondmon.ingest import (
     TRADE_SOURCE_NAMES,
     load_ingest,
     mark_outliers,
+    normalize_bars,
     normalize_platform_trades,
+    normalize_realtime_quotes,
 )
 
 
@@ -94,3 +96,71 @@ def test_mark_outliers_flags_without_dropping():
     assert out[0]["is_outlier"] is False and out[0]["outlier_note"] == ""
     assert out[1]["is_outlier"] is True and "350.0 bp" in out[1]["outlier_note"]
     assert out[2]["is_outlier"] is True and "净价" in out[2]["outlier_note"]
+
+
+def test_normalize_quote_stats_realtime_quotes_and_bars(tmp_path):
+    payload = {
+        "trades": [
+            {
+                "security_id": "102585385.IB",
+                "sec_short_name": "25大横琴MTN002",
+                "trade_date": "2026-12-17",
+                "source": 1,
+                "net_price": 96.95,
+                "closing_yte": 5.28,
+                "bid_yield": 5.30,
+                "ofr_yield": 5.22,
+                "bid_quote_num": 6,
+                "ofr_quote_num": 4,
+            }
+        ],
+        "realtime_quotes": [
+            {
+                "security_id": "102585385.IB",
+                "bond_short_name": "25大横琴MTN002",
+                "source": 1,
+                "quote_time": "2026-12-18 14:30:00",
+                "best_bid_yield": 5.35,
+                "best_ofr_yield": 5.20,
+                "best_bid_net_price": 96.80,
+                "best_ofr_net_price": 97.10,
+                "best_bid_vol": 3000,
+                "best_ofr_vol": 2000,
+            }
+        ],
+        "bars": [
+            {
+                "security_id": "102585385.IB",
+                "sec_short_name": "25大横琴MTN002",
+                "trade_date": "2026-12-17",
+                "source": 1,
+                "open_yield": 5.20,
+                "close_yield": 5.28,
+                "high_yield": 5.32,
+                "low_yield": 5.18,
+                "open_net_price": 97.10,
+                "close_net_price": 96.95,
+                "high_net_price": 97.15,
+                "low_net_price": 96.88,
+                "trading_num": 5,
+                "tkn_trade_num": 3,
+                "gvn_trade_num": 2,
+                "trd_trade_num": 0,
+            }
+        ],
+    }
+    p = tmp_path / "ingest_qb.json"
+    p.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    b = load_ingest(p)
+    tr = normalize_platform_trades(b.trades)
+    assert tr[0]["bid_yield"] == 5.30 and tr[0]["ofr_yield"] == 5.22
+    assert tr[0]["bid_quote_num"] == 6 and tr[0]["ofr_quote_num"] == 4
+
+    rq = normalize_realtime_quotes(b.realtime_quotes)
+    assert len(rq) == 1
+    assert rq[0]["best_bid_yield"] == 5.35 and rq[0]["best_ofr_vol"] == 2000
+
+    bars = normalize_bars(b.bars)
+    assert len(bars) == 1
+    assert bars[0]["open_yield"] == 5.20 and bars[0]["high_yield"] == 5.32
+    assert bars[0]["tkn_trade_num"] == 3

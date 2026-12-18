@@ -29,6 +29,7 @@ class IngestBundle:
     trades: list[dict[str, Any]] = field(default_factory=list)
     realtime_quotes: list[dict[str, Any]] = field(default_factory=list)
     spreads: list[dict[str, Any]] = field(default_factory=list)
+    bars: list[dict[str, Any]] = field(default_factory=list)
 
 
 def load_ingest(path: Path) -> IngestBundle:
@@ -41,6 +42,7 @@ def load_ingest(path: Path) -> IngestBundle:
         trades=list(raw.get("trades") or []),
         realtime_quotes=list(raw.get("realtime_quotes") or []),
         spreads=list(raw.get("spreads") or []),
+        bars=list(raw.get("bars") or []),
     )
 
 
@@ -78,7 +80,72 @@ def normalize_platform_trades(
             "tkn_trade_num": to_float(r.get("tkn_trade_num")) if is_broker else None,
             "gvn_trade_num": to_float(r.get("gvn_trade_num")) if is_broker else None,
             "trd_trade_num": to_float(r.get("trd_trade_num")) if is_broker else None,
+            "bid_yield": to_float(r.get("bid_yield") if r.get("bid_yield") is not None else r.get("best_bid_yield")),
+            "ofr_yield": to_float(r.get("ofr_yield") if r.get("ofr_yield") is not None else r.get("best_ofr_yield")),
+            "bid_net_price": to_float(r.get("bid_net_price") if r.get("bid_net_price") is not None else r.get("best_bid_net_price")),
+            "ofr_net_price": to_float(r.get("ofr_net_price") if r.get("ofr_net_price") is not None else r.get("best_ofr_net_price")),
+            "bid_quote_num": to_float(r.get("bid_quote_num") if r.get("bid_quote_num") is not None else r.get("bid_num")),
+            "ofr_quote_num": to_float(r.get("ofr_quote_num") if r.get("ofr_quote_num") is not None else r.get("ofr_num")),
             "trade_volume": to_float(r.get("trading_vol") or r.get("volume") or r.get("trading_num")),
+        })
+    return out
+
+
+def normalize_realtime_quotes(quotes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for r in quotes:
+        sid = str(r.get("security_id") or r.get("bond_code") or "").strip()
+        if not sid:
+            continue
+        raw_src = r.get("source") if r.get("source") is not None else r.get("data_source")
+        src_name = TRADE_SOURCE_NAMES.get(raw_src, str(raw_src or "broker"))
+        out.append({
+            "security_id": sid,
+            "sec_short_name": str(r.get("sec_short_name") or r.get("bond_short_name") or "").strip(),
+            "trade_source": src_name,
+            "quote_time": str(r.get("quote_time") or r.get("update_time") or r.get("trade_date") or "").strip(),
+            "best_bid_yield": to_float(r.get("best_bid_yield") if r.get("best_bid_yield") is not None else (r.get("bid_yield") if r.get("bid_yield") is not None else r.get("broker_bid_yield"))),
+            "best_ofr_yield": to_float(r.get("best_ofr_yield") if r.get("best_ofr_yield") is not None else (r.get("ofr_yield") if r.get("ofr_yield") is not None else r.get("broker_ofr_yield"))),
+            "best_bid_net_price": to_float(r.get("best_bid_net_price") if r.get("best_bid_net_price") is not None else (r.get("bid_net_price") if r.get("bid_net_price") is not None else r.get("broker_bid_net_price"))),
+            "best_ofr_net_price": to_float(r.get("best_ofr_net_price") if r.get("best_ofr_net_price") is not None else (r.get("ofr_net_price") if r.get("ofr_net_price") is not None else r.get("broker_ofr_net_price"))),
+            "best_bid_vol": to_float(r.get("best_bid_vol") if r.get("best_bid_vol") is not None else (r.get("bid_vol") if r.get("bid_vol") is not None else r.get("bid_volume"))),
+            "best_ofr_vol": to_float(r.get("best_ofr_vol") if r.get("best_ofr_vol") is not None else (r.get("ofr_vol") if r.get("ofr_vol") is not None else r.get("ofr_volume"))),
+            "broker_trade_yield": to_float(r.get("broker_trade_yield")),
+            "broker_trade_net_price": to_float(r.get("broker_trade_net_price")),
+            "tkn_trade_num": to_float(r.get("tkn_trade_num")),
+            "gvn_trade_num": to_float(r.get("gvn_trade_num")),
+            "trd_trade_num": to_float(r.get("trd_trade_num")),
+        })
+    return out
+
+
+def normalize_bars(bars: list[dict[str, Any]], basis: str = "recommend") -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for r in bars:
+        sid = str(r.get("security_id") or r.get("bond_code") or "").strip()
+        dt = str(r.get("trade_date") or r.get("bar_time") or r.get("date") or "")[:10]
+        if not sid or not dt:
+            continue
+        raw_src = r.get("source") if r.get("source") is not None else r.get("data_source")
+        src_name = TRADE_SOURCE_NAMES.get(raw_src, str(raw_src or "broker"))
+        is_broker = src_name == "broker"
+        out.append({
+            "security_id": sid,
+            "sec_short_name": str(r.get("sec_short_name") or r.get("bond_short_name") or "").strip(),
+            "trade_date": dt,
+            "trade_source": src_name,
+            "open_yield": to_float(r.get("open_yield")),
+            "close_yield": to_float(r.get("close_yield")),
+            "high_yield": to_float(r.get("high_yield")),
+            "low_yield": to_float(r.get("low_yield")),
+            "open_net_price": to_float(r.get("open_net_price")),
+            "close_net_price": to_float(r.get("close_net_price")),
+            "high_net_price": to_float(r.get("high_net_price")),
+            "low_net_price": to_float(r.get("low_net_price")),
+            "trading_num": to_float(r.get("trading_num")),
+            "tkn_trade_num": to_float(r.get("tkn_trade_num")) if is_broker else None,
+            "gvn_trade_num": to_float(r.get("gvn_trade_num")) if is_broker else None,
+            "trd_trade_num": to_float(r.get("trd_trade_num")) if is_broker else None,
         })
     return out
 

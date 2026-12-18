@@ -7,11 +7,22 @@ from typing import Any
 import openpyxl
 
 
+def _append_sheet(wb: openpyxl.Workbook, title: str, items: list[dict[str, Any]]) -> None:
+    ws = wb.create_sheet(title)
+    if items:
+        cols = list(items[0].keys())
+        ws.append(cols)
+        for item in items:
+            ws.append([item.get(c) for c in cols])
+
+
 def write_workbook(
     rows: list[dict[str, Any]],
     summaries: list[dict[str, Any]],
     path: Path,
     trade_details: list[dict[str, Any]] | None = None,
+    realtime_quotes: list[dict[str, Any]] | None = None,
+    bars: list[dict[str, Any]] | None = None,
 ) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     wb = openpyxl.Workbook()
@@ -23,20 +34,13 @@ def write_workbook(
         for r in rows:
             ws1.append([r.get(c) for c in cols1])
 
-    ws2 = wb.create_sheet("区间统计")
-    if summaries:
-        cols2 = list(summaries[0].keys())
-        ws2.append(cols2)
-        for s in summaries:
-            ws2.append([s.get(c) for c in cols2])
-
+    _append_sheet(wb, "区间统计", summaries)
     if trade_details is not None:
-        ws3 = wb.create_sheet("成交明细(分来源)")
-        if trade_details:
-            cols3 = list(trade_details[0].keys())
-            ws3.append(cols3)
-            for d in trade_details:
-                ws3.append([d.get(c) for c in cols3])
+        _append_sheet(wb, "成交明细(分来源)", trade_details)
+    if realtime_quotes is not None:
+        _append_sheet(wb, "当日最优报价(Bid-Ofr)", realtime_quotes)
+    if bars is not None:
+        _append_sheet(wb, "成交日K(OHLC)", bars)
 
     wb.save(path)
     return path

@@ -75,3 +75,40 @@ def test_render_v21_none_bp_fix_spread_outlier_summary_and_excel_details(tmp_pat
     write_workbook(rows, sums, xlsx_p, trade_details=details)
     wb = openpyxl.load_workbook(xlsx_p)
     assert wb.sheetnames == ["明细", "区间统计", "成交明细(分来源)"]
+
+
+def test_render_quotes_and_daily_kline_outputs(tmp_path):
+    rows = [
+        {
+            "security_id": "102585385.IB",
+            "sec_short_name": "25大横琴MTN002",
+            "trade_date": "2026-12-17",
+            "cb_yield": 5.27,
+            "cb_net_price": 96.97,
+            "spread_gov_bp": 423.2,
+            "trade_yield": 5.28,
+            "trade_net_price": 96.95,
+            "trade_volume": 5,
+            "bid_yield": 5.30,
+            "ofr_yield": 5.22,
+            "open_yield": 5.20,
+            "close_yield": 5.28,
+            "high_yield": 5.32,
+            "low_yield": 5.18,
+            "is_outlier": False,
+        }
+    ]
+    sums = [{"security_id": "102585385.IB", "sec_short_name": "25大横琴MTN002", "first_cb_yield": 5.27, "last_cb_yield": 5.27, "change_bp": 0.0, "last_spread_gov_bp": 423.2, "trade_days": 1, "total_volume": 5}]
+    quotes = [{"security_id": "102585385.IB", "sec_short_name": "25大横琴MTN002", "trade_source": "broker", "best_bid_yield": 5.35, "best_bid_vol": 3000, "best_ofr_yield": 5.20, "best_ofr_vol": 2000, "quote_time": "14:30"}]
+    bars = [{"security_id": "102585385.IB", "trade_date": "2026-12-17", "open_yield": 5.20, "close_yield": 5.28, "high_yield": 5.32, "low_yield": 5.18}]
+
+    html = render_dashboard(rows, sums, "报价与日K看板", {"102585385.IB": "platform_mcp"})
+    assert "最优Bid" in html and "最优Ofr" in html and "成交日K" in html and "candlestick" in html
+
+    md = render_summary(sums, [], {"102585385.IB": "platform_mcp"}, realtime_quotes=quotes)
+    assert "当日最优买卖报价" in md and "5.35" in md
+
+    xlsx_p = tmp_path / "wb_qb.xlsx"
+    write_workbook(rows, sums, xlsx_p, trade_details=[{"security_id": "102585385.IB"}], realtime_quotes=quotes, bars=bars)
+    wb = openpyxl.load_workbook(xlsx_p)
+    assert wb.sheetnames == ["明细", "区间统计", "成交明细(分来源)", "当日最优报价(Bid-Ofr)", "成交日K(OHLC)"]

@@ -10,10 +10,11 @@ from typing import Any
 
 from bondmon.models import Snapshot
 
-YIELD_METRICS = {"cb_yield", "cs_yield", "spider_yield", "cfets_yield", "trade_yield"}
-PRICE_METRICS = {"cb_net_price", "cs_net_price", "spider_net_price", "cfets_net_price", "trade_net_price"}
+YIELD_METRICS = {"cb_yield", "cs_yield", "spider_yield", "cfets_yield", "trade_yield", "best_bid_yield", "best_ofr_yield"}
+PRICE_METRICS = {"cb_net_price", "cs_net_price", "spider_net_price", "cfets_net_price", "trade_net_price", "best_bid_net_price", "best_ofr_net_price"}
 SPREAD_METRICS = {"spread_gov_bp", "spread_cdb_bp", "excess_spread_bp"}
-TRADE_METRICS = {"trade_yield", "trade_net_price", "dev_cb_bp"}
+QUOTE_METRICS = {"best_bid_yield", "best_ofr_yield", "best_bid_net_price", "best_ofr_net_price"}
+TRADE_METRICS = {"trade_yield", "trade_net_price", "dev_cb_bp"} | QUOTE_METRICS
 METRICS = YIELD_METRICS | PRICE_METRICS | SPREAD_METRICS | {"dev_cb_bp"}
 OPS = {
     ">": lambda a, b: a > b,
@@ -39,6 +40,8 @@ class Rule:
 
 
 def required_coverage(metric: str) -> set[str]:
+    if metric in QUOTE_METRICS:
+        return {"platform_mcp"}
     if metric in ("trade_yield", "dev_cb_bp"):
         return {"interbank_spot", "platform_mcp"}
     if metric == "trade_net_price":

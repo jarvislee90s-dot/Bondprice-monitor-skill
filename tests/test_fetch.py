@@ -141,3 +141,25 @@ def test_fetch_snapshots_with_ingest_bundle(tmp_path):
     assert s.values["trade_yield"] == 6.00
     assert s.values["spread_gov_bp"] == 90.0
     assert s.values["_is_outlier"] is True
+
+
+def test_fetch_history_and_snapshots_with_quotes_and_bars(tmp_path):
+    arch = SpotDealArchive(tmp_path)
+    bonds = [BondRef("102585385.IB", "25大横琴MTN002")]
+    bundle = IngestBundle(
+        valuations=[{"security_id": "102585385.IB", "valuation_date": "2026-12-17", "valuation_source": 1, "valuation_type": "推荐", "valuation_yield": 5.27, "valuation_net_price": 96.97}],
+        trades=[{"security_id": "102585385.IB", "trade_date": "2026-12-17", "source": 1, "net_price": 96.95, "closing_yte": 5.28, "bid_yield": 5.30, "ofr_yield": 5.22, "bid_quote_num": 6, "ofr_quote_num": 4}],
+        realtime_quotes=[{"security_id": "102585385.IB", "source": 1, "best_bid_yield": 5.35, "best_ofr_yield": 5.20, "best_bid_net_price": 96.80, "best_ofr_net_price": 97.10, "best_bid_vol": 3000, "best_ofr_vol": 2000}],
+        bars=[{"security_id": "102585385.IB", "trade_date": "2026-12-17", "source": 1, "open_yield": 5.20, "close_yield": 5.28, "high_yield": 5.32, "low_yield": 5.18}],
+    )
+    rows, _, missing = fetch_history_bundle(
+        None, None, None, arch, bonds, date(2026, 12, 1), date(2026, 12, 18), ["cb"], "recommend", True, ingest=bundle
+    )
+    assert missing == []
+    assert rows[0]["bid_yield"] == 5.30 and rows[0]["ofr_yield"] == 5.22
+    assert rows[0]["open_yield"] == 5.20 and rows[0]["high_yield"] == 5.32
+
+    snaps, _ = fetch_snapshots(None, None, None, arch, bonds, ["cb"], "recommend", ingest=bundle)
+    s = snaps["102585385.IB"]
+    assert s.values["best_bid_yield"] == 5.35 and s.values["best_ofr_yield"] == 5.20
+    assert s.values["best_bid_net_price"] == 96.80 and s.values["best_ofr_net_price"] == 97.10

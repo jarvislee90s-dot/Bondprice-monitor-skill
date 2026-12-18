@@ -12,7 +12,7 @@ from bondmon.analyze import summarize
 from bondmon.config import CredentialError, load_credentials
 from bondmon.coverage import trade_coverage
 from bondmon.fetch import fetch_history, fetch_history_bundle, fetch_snapshots
-from bondmon.ingest import IngestBundle, load_ingest
+from bondmon.ingest import IngestBundle, load_ingest, normalize_bars, normalize_realtime_quotes
 from bondmon.models import Ambiguity, BondRef, IssuerRef
 from bondmon.monitor import (
     RuleError,
@@ -332,6 +332,8 @@ def main(argv: list[str] | None = None) -> int:
         out_dir = BASE_DIR / "output" / run_id
         files: list[str] = []
         outs = set(_split_csv(args.outputs))
+        rt_quotes = normalize_realtime_quotes(ingest_bundle.realtime_quotes) or None if ingest_bundle is not None else None
+        bar_rows = normalize_bars(ingest_bundle.bars, args.basis) or None if ingest_bundle is not None else None
         if "csv" in outs:
             files.append(str(write_csv(rows, out_dir / "data.csv")))
         if "json" in outs:
@@ -339,11 +341,20 @@ def main(argv: list[str] | None = None) -> int:
         if "md" in outs:
             md_p = out_dir / "summary.md"
             md_p.parent.mkdir(parents=True, exist_ok=True)
-            md_p.write_text(render_summary(sums, missing, cov_map), encoding="utf-8")
+            md_p.write_text(render_summary(sums, missing, cov_map, realtime_quotes=rt_quotes), encoding="utf-8")
             files.append(str(md_p))
         if "xlsx" in outs:
             files.append(
-                str(write_workbook(rows, sums, out_dir / "workbook.xlsx", trade_details=trade_details if trade_details else None))
+                str(
+                    write_workbook(
+                        rows,
+                        sums,
+                        out_dir / "workbook.xlsx",
+                        trade_details=trade_details if trade_details else None,
+                        realtime_quotes=rt_quotes,
+                        bars=bar_rows,
+                    )
+                )
             )
         if "html" in outs:
             html_p = out_dir / "dashboard.html"
@@ -428,6 +439,8 @@ def main(argv: list[str] | None = None) -> int:
             )
             run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
             out_dir = BASE_DIR / "output" / run_id
+            rt_quotes = normalize_realtime_quotes(ingest_bundle.realtime_quotes) or None if ingest_bundle is not None else None
+            bar_rows = normalize_bars(ingest_bundle.bars, prof.get("basis", "recommend")) or None if ingest_bundle is not None else None
             if alert_chart_on and notify:
                 chart_p = out_dir / "alert_dashboard.html"
                 chart_p.parent.mkdir(parents=True, exist_ok=True)
@@ -440,11 +453,20 @@ def main(argv: list[str] | None = None) -> int:
             if "md" in file_outs:
                 md_p = out_dir / "summary.md"
                 md_p.parent.mkdir(parents=True, exist_ok=True)
-                md_p.write_text(render_summary(c_sums, c_missing, c_cov), encoding="utf-8")
+                md_p.write_text(render_summary(c_sums, c_missing, c_cov, realtime_quotes=rt_quotes), encoding="utf-8")
                 files.append(str(md_p))
             if "xlsx" in file_outs:
                 files.append(
-                    str(write_workbook(c_rows, c_sums, out_dir / "workbook.xlsx", trade_details=c_trade_details if c_trade_details else None))
+                    str(
+                        write_workbook(
+                            c_rows,
+                            c_sums,
+                            out_dir / "workbook.xlsx",
+                            trade_details=c_trade_details if c_trade_details else None,
+                            realtime_quotes=rt_quotes,
+                            bars=bar_rows,
+                        )
+                    )
                 )
             if "html" in file_outs:
                 html_p = out_dir / "dashboard.html"

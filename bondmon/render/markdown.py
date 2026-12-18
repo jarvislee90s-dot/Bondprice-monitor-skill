@@ -21,6 +21,7 @@ def render_summary(
     summaries: list[dict[str, Any]],
     missing: list[MissingItem],
     coverage_map: dict[str, str] | None = None,
+    realtime_quotes: list[dict[str, Any]] | None = None,
 ) -> str:
     lines = [
         "# 债券估值与成交分析摘要",
@@ -46,6 +47,20 @@ def render_summary(
         for sid, level in sorted(coverage_map.items()):
             avail, miss_desc, cond = COVERAGE_EXPLAIN.get(level, COVERAGE_EXPLAIN["none"])
             lines.append(f"| {sid} | `{level}` | {avail} | {miss_desc} | {cond} |")
+    if realtime_quotes:
+        lines.extend([
+            "",
+            "## 当日最优买卖报价（Bid / Ofr）",
+            "",
+            "| 债券代码 | 简称 | 来源 | 最优Bid(%) | 最优Bid量 | 最优Ofr(%) | 最优Ofr量 | 报价时间 |",
+            "|---|---|---|---:|---:|---:|---:|---|",
+        ])
+        for q in realtime_quotes:
+            lines.append(
+                f"| {q.get('security_id')} | {q.get('sec_short_name') or ''} | {q.get('trade_source') or ''} | "
+                f"{_fmt(q.get('best_bid_yield'))} | {_fmt(q.get('best_bid_vol'))} | "
+                f"{_fmt(q.get('best_ofr_yield'))} | {_fmt(q.get('best_ofr_vol'))} | {q.get('quote_time') or '-'} |"
+            )
     if missing:
         lines.extend(["", "## 数据缺失说明"])
         for m in missing:

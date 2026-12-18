@@ -78,3 +78,9 @@ def test_spread_metrics_and_outlier_passthrough():
     assert ev[0]["status"] == "triggered"
     assert ev[0]["is_outlier"] is True
     assert "350.0 bp" in ev[0]["outlier_note"]
+
+    from bondmon.monitor import required_coverage
+    for qm, val in (("best_bid_yield", 4.0), ("best_ofr_yield", 4.0), ("best_bid_net_price", 98.0), ("best_ofr_net_price", 98.0)):
+        assert required_coverage(qm) == {"platform_mcp"}
+        qr = parse_rule(f"bond:102585385.IB {qm} > {val}")
+        assert threshold_suspicious(qr) is None

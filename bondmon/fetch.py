@@ -5,7 +5,13 @@ from datetime import date, timedelta
 from typing import Any
 
 from bondmon.coverage import trade_coverage
-from bondmon.ingest import IngestBundle, mark_outliers, normalize_platform_trades
+from bondmon.ingest import (
+    IngestBundle,
+    mark_outliers,
+    normalize_bars,
+    normalize_platform_trades,
+    normalize_realtime_quotes,
+)
 from bondmon.models import BondRef, MissingItem, Snapshot
 from bondmon.sources.api import ApiError
 from bondmon.sources.mcp import McpError
@@ -189,8 +195,35 @@ def fetch_history_bundle(
                     "tkn_trade_num": t.get("tkn_trade_num"),
                     "gvn_trade_num": t.get("gvn_trade_num"),
                     "trd_trade_num": t.get("trd_trade_num"),
+                    "bid_yield": t.get("bid_yield"),
+                    "ofr_yield": t.get("ofr_yield"),
+                    "bid_net_price": t.get("bid_net_price"),
+                    "ofr_net_price": t.get("ofr_net_price"),
+                    "bid_quote_num": t.get("bid_quote_num"),
+                    "ofr_quote_num": t.get("ofr_quote_num"),
                     "_src": "platform_mcp",
                 }
+    if trade_overlay and ingest is not None and ingest.bars:
+        bar_prio: dict[tuple[str, str], int] = {}
+        for b in normalize_bars(ingest.bars, basis=basis):
+            if b["security_id"] not in set(codes) or not (start.isoformat() <= b["trade_date"] <= end.isoformat()):
+                continue
+            key = (b["security_id"], b["trade_date"])
+            prio = TRADE_SOURCE_PRIORITY.get(b["trade_source"], 0)
+            if prio >= bar_prio.get(key, -1):
+                bar_prio[key] = prio
+                cur = trade_map.setdefault(key, {"_src": "platform_mcp"})
+                for k in ("open_yield", "close_yield", "high_yield", "low_yield", "open_net_price", "close_net_price", "high_net_price", "low_net_price"):
+                    cur[k] = b.get(k)
+                if cur.get("trade_yield") is None and b.get("close_yield") is not None:
+                    cur["trade_yield"] = b.get("close_yield")
+                if cur.get("trade_net_price") is None and b.get("close_net_price") is not None:
+                    cur["trade_net_price"] = b.get("close_net_price")
+                if cur.get("trade_source") is None:
+                    cur["trade_source"] = b.get("trade_source")
+                for k in ("trading_num", "tkn_trade_num", "gvn_trade_num", "trd_trade_num"):
+                    if cur.get(k) is None and b.get(k) is not None:
+                        cur[k] = b.get(k)
     elif trade_overlay and public is not None:
         cov_cache: dict[str, str] = {}
         has_ib = False
@@ -258,6 +291,20 @@ def fetch_history_bundle(
             "tkn_trade_num": None,
             "gvn_trade_num": None,
             "trd_trade_num": None,
+            "bid_yield": None,
+            "ofr_yield": None,
+            "bid_net_price": None,
+            "ofr_net_price": None,
+            "bid_quote_num": None,
+            "ofr_quote_num": None,
+            "open_yield": None,
+            "close_yield": None,
+            "high_yield": None,
+            "low_yield": None,
+            "open_net_price": None,
+            "close_net_price": None,
+            "high_net_price": None,
+            "low_net_price": None,
             "dev_cb_bp": None,
             "source": "api",
             "data_time": dt,
@@ -366,7 +413,7 @@ def fetch_snapshots(
                 s.data_time = s.data_time or dt
 
     if ingest is not None and (ingest.realtime_quotes or ingest.trades):
-        rt_by_sid = {str(q.get("security_id") or ""): q for q in ingest.realtime_quotes if q.get("security_id")}
+        rt_by_sid = {q["security_id"]: q for q in normalize_realtime_quotes(ingest.realtime_quotes)}
         norm_tr = normalize_platform_trades(ingest.trades, basis=basis) if ingest.trades else []
         latest_tr: dict[str, dict[str, Any]] = {}
         for t in sorted(norm_tr, key=lambda x: (x["trade_date"], TRADE_SOURCE_PRIORITY.get(x["trade_source"], 0))):
@@ -374,14 +421,25 @@ def fetch_snapshots(
         for sid, s in snaps.items():
             q = rt_by_sid.get(sid)
             if q:
-                s.values["trade_yield"] = to_float(q.get("broker_trade_yield") or q.get("trade_yield"))
-                s.values["trade_net_price"] = to_float(q.get("broker_trade_net_price") or q.get("trade_net_price"))
+                for qk in ("best_bid_yield", "best_ofr_yield", "best_bid_net_price", "best_ofr_net_price"):
+                    if q.get(qk) is not None:
+                        s.values[qk] = q[qk]
+                if q.get("broker_trade_yield") is not None:
+                    s.values["trade_yield"] = q["broker_trade_yield"]
+                if q.get("broker_trade_net_price") is not None:
+                    s.values["trade_net_price"] = q["broker_trade_net_price"]
                 s.source["trade"] = "platform_mcp"
-                s.data_time = s.data_time or end_d.isoformat()
-            elif sid in latest_tr:
+                s.data_time = s.data_time or q.get("quote_time") or end_d.isoformat()
+            if sid in latest_tr:
                 t = latest_tr[sid]
-                s.values["trade_yield"] = t.get("trade_yield")
-                s.values["trade_net_price"] = t.get("trade_net_price")
+                if s.values.get("trade_yield") is None:
+                    s.values["trade_yield"] = t.get("trade_yield")
+                if s.values.get("trade_net_price") is None:
+                    s.values["trade_net_price"] = t.get("trade_net_price")
+                if s.values.get("best_bid_yield") is None and t.get("bid_yield") is not None:
+                    s.values["best_bid_yield"] = t.get("bid_yield")
+                if s.values.get("best_ofr_yield") is None and t.get("ofr_yield") is not None:
+                    s.values["best_ofr_yield"] = t.get("ofr_yield")
                 s.source["trade"] = "platform_mcp"
                 s.data_time = s.data_time or t["trade_date"]
     elif public is not None:

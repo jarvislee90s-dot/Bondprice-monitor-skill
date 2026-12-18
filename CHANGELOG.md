@@ -2,7 +2,8 @@
 
 ## v2.2 (2026-12-18)
 
-- **定时监控顺带落盘**：`bondmon monitor` 新增 `--outputs` 参数并支持直接消费模板 `outputs`（`xlsx`/`csv`/`json`/`html`/`md`），在触发或静默检查时同步落盘 3-Sheet Excel 等产物并在回执与 Markdown 末尾列出文件路径。
+- **最优报价与成交日 K 接入**：接入 `bond_realtime_quote_by_source`（当日最优 Bid/Ofr 报价与量）、`bond_market_data_date` 每日买卖盘报价统计与 `bond_market_data_bars`（`kline_type=6` 成交日 K OHLC + TKN/GVN/TRD）；支持 `best_bid_yield`/`best_ofr_yield`/`best_bid_net_price`/`best_ofr_net_price` 监控指标；Excel 扩展至 5 个 Sheet（新增 `当日最优报价(Bid-Ofr)` 与 `成交日K(OHLC)`），HTML 看板新增最优 Bid/Ofr 线与成交日 K 蜡烛图。
+- **定时监控顺带落盘**：`bondmon monitor` 新增 `--outputs` 参数并支持直接消费模板 `outputs`（`xlsx`/`csv`/`json`/`html`/`md`），在触发或静默检查时同步落盘 5-Sheet Excel 等产物并在回执与 Markdown 末尾列出文件路径。
 - **示例产物样板包**：新增 `samples/generate_samples.py`、`samples/README.md` 与 `samples/outputs/` 全套 5 类可复现样板产物，更新 `docs/assets/dashboard.png` 效果图。
 - **文档与仓库整理**：按开源交付体例重构 `README.md`，新增 `CHANGELOG.md` 与 `profiles/.gitkeep`。
 

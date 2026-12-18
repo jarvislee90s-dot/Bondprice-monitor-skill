@@ -30,8 +30,8 @@
 - ✅ **双环境无缝切换**：DMaster 云端原生 MCP `--ingest` 喂数（免个人 AppKey）+ 本地 DM PythonAPI/MCP/`akshare` 自动回退。
 - ✅ **四源估值 + 含权口径**：支持中债（`cb`）、中证（`cs`）、上清所（`spider`）、CFETS（`cfets`）估值，按 `recommend` / `ytm`（到期）/ `yte`（行权）自动对齐。
 - ✅ **信用利差全链路**：支持国债利差（`spread_gov_bp`）、国开利差（`spread_cdb_bp`）、超额利差（`excess_spread_bp`）区间统计、看板 KPI 与阈值监控。
-- ✅ **全来源成交明细与离群标注**：云端模式保留经纪商（含 `TKN`/`GVN`/`TRD`）、CFETS、上交所、上固收、深交所分来源明细；偏离中债超 `300bp` 或净价超 `5元` 自动打标 `is_outlier`。
-- ✅ **五类产物一键输出**：CSV、JSON、Markdown 摘要/告警、3-Sheet Excel（`明细`/`区间统计`/`成交明细(分来源)`）、单文件离线 ECharts 看板（支持浏览器导出 PNG）。
+- ✅ **全来源成交、最优报价与日 K**：云端模式保留经纪商（含 `TKN`/`GVN`/`TRD`）、CFETS、上交所、上固收、深交所分来源明细，接入当日最优买卖报价（`bond_realtime_quote_by_source`）、每日买卖盘报价统计（`bond_market_data_date`）与成交日 K（`bond_market_data_bars`, `kline_type=6`），偏离中债超 `300bp` 或净价超 `5元` 自动打标 `is_outlier`。
+- ✅ **五类产物一键输出**：CSV、JSON、Markdown 摘要/告警（含当日最优 Bid/Ofr 表）、5-Sheet Excel（`明细`/`区间统计`/`成交明细(分来源)`/`当日最优报价(Bid-Ofr)`/`成交日K(OHLC)`）、单文件离线 ECharts 看板（支持成交日 K 蜡烛图、最优 Bid/Ofr 线与导出 PNG）。
 - ✅ **定时监控与去重状态机**：支持单券/主体（`society_code` 优先）规则监控、`first_trigger`/`recovered` 状态去重、`line`/`summary` 静默输出、告警 HTML 附图与定时顺带落盘 Excel。
 - ✅ **安全与防呆守卫**：三级凭据优先级（环境变量 > `.env` > CLI 风险确认兜底），`429`/`GW-000-4005` 熔断保护，严禁将密钥写入配置或日志。
 
@@ -185,9 +185,9 @@ Bondprice-monitor-skill/
 
 1. **一次性单券估值与利差看板**：`用 bondprice-monitor 查 102480384.IB 近一个月估值和国债利差走势，出看板和摘要`  
    产物：[`bond_dashboard.html`](samples/outputs/bond_dashboard.html)（估值折线 + 净价柱状图 + 国债利差 KPI + 导出 PNG）、[`bond_summary.md`](samples/outputs/bond_summary.md)。
-2. **DMaster 云端多来源成交导出**：`在 DMaster 用 bondprice-monitor 查 25枣庄01 近一月全来源成交与利差，导出 Excel`  
-   产物：[`bond_report.xlsx`](samples/outputs/bond_report.xlsx)（`明细`、`区间统计`、`成交明细(分来源)` 3 个 Sheet，含经纪商 `TKN`/`GVN`/`TRD` 与离群标记）。
-3. **定时利差 / 成交监控 + 顺带落盘 Excel**：`每天用 bondprice-monitor 监控 102480384.IB 国债利差高于 200bp 时提醒，并顺带落盘 Excel 和告警走势图`  
+2. **DMaster 云端多来源成交、最优报价与日 K 导出**：`在 DMaster 用 bondprice-monitor 查 25大横琴MTN002 近一月估值、信用利差、当日最优 Bid/Ofr 报价与经纪商成交日 K，导出看板和 Excel`  
+   产物：[`bond_report.xlsx`](samples/outputs/bond_report.xlsx)（5-Sheet Excel，含 `明细`、`区间统计`、`成交明细(分来源)`、`当日最优报价(Bid-Ofr)`、`成交日K(OHLC)`）、[`bond_dashboard.html`](samples/outputs/bond_dashboard.html)（含最优 Bid/Ofr 线与成交日 K 蜡烛图）与 [`bond_summary.md`](samples/outputs/bond_summary.md)（含当日最优买卖报价表）。
+3. **定时利差 / 最优报价监控 + 顺带落盘 Excel**：`每天用 bondprice-monitor 监控 102585385.IB 最优买价收益率（best_bid_yield）高于 4.5% 或国债利差高于 200bp 时提醒，并顺带落盘 Excel 和告警走势图`  
    产物：[`monitor_alert.md`](samples/outputs/monitor_alert.md)、`workbook.xlsx`、`alert_dashboard.html`。
 4. **定时主体估值净价 + 去重监控**：`定时用 bondprice-monitor 监控鲁南发展名下所有债中债净价低于 100 元，只在首次触发和恢复时提醒`  
    效果：优先按 `society_code` 展开存续债并记录 `state/<模板>.json`，连续越线不重复打扰，恢复正常时再通知一次。

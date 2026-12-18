@@ -11,13 +11,15 @@ description: 债券估值取数、价格成交量看板、信用利差与定时�
 
 ## 0. 环境自动路由（DMaster 云端 vs 本地）
 
-- **DMaster 云端模式**：若当前对话已挂载 DM 平台原生 MCP 工具（可见 `bond_market_data_date`、`bond_realtime_quote`、`bond_valuation`、`bond_yield_spread_data`、`bond_outstanding_bonds`），自动走云端模式，**固定按以下 3 步执行**：
-  1. 调用平台原生 MCP 拉取全量数据，并按下方 `--ingest` Schema 写入 `state/ingest/<run_id>.json`：
+- **DMaster 云端模式**：若当前对话已挂载 DM 平台原生 MCP 工具（可见 `bond_market_data_date`、`bond_realtime_quote_by_source`、`bond_market_data_bars`、`bond_valuation`、`bond_yield_spread_data`、`bond_outstanding_bonds`），自动走云端模式，**固定按以下 3 步执行**：
+  1. 调用平台原生 MCP 拉取全量数据（含每日买卖盘报价统计+成交 `bond_market_data_date`、当日最优 Bid/Ofr `bond_realtime_quote_by_source`、成交日 K `bond_market_data_bars(kline_type=6)`），并按下方 `--ingest` Schema 写入 `state/ingest/<run_id>.json`：
      ```json
      {
        "bonds": [{"security_id": "102585385.IB", "sec_short_name": "25大横琴MTN002", "issuer_name": "..."}],
        "valuations": [{"security_id": "102585385.IB", "valuation_date": "2026-12-17", "valuation_source": 1, "valuation_type": "推荐", "valuation_yield": 5.2763, "valuation_net_price": 96.97}],
-       "trades": [{"security_id": "102585385.IB", "trade_date": "2026-12-17", "source": 1, "net_price": 96.95, "yield": 5.28, "closing_yte": 5.28, "closing_ytm": 5.30, "trading_num": 5, "tkn_trade_num": 3, "gvn_trade_num": 2, "trd_trade_num": 0}],
+       "trades": [{"security_id": "102585385.IB", "trade_date": "2026-12-17", "source": 1, "net_price": 96.95, "yield": 5.28, "closing_yte": 5.28, "closing_ytm": 5.30, "bid_yield": 5.30, "ofr_yield": 5.22, "bid_quote_num": 5, "ofr_quote_num": 4, "trading_num": 5, "tkn_trade_num": 3, "gvn_trade_num": 2, "trd_trade_num": 0}],
+       "realtime_quotes": [{"security_id": "102585385.IB", "source": 1, "quote_time": "2026-12-18 16:20:00", "best_bid_yield": 5.35, "best_ofr_yield": 5.20, "best_bid_net_price": 96.80, "best_ofr_net_price": 97.10, "best_bid_vol": 3000, "best_ofr_vol": 2000}],
+       "bars": [{"security_id": "102585385.IB", "trade_date": "2026-12-17", "source": 1, "open_yield": 5.20, "close_yield": 5.28, "high_yield": 5.32, "low_yield": 5.18, "trading_num": 5, "tkn_trade_num": 3, "gvn_trade_num": 2, "trd_trade_num": 0}],
        "spreads": [{"bond_code": "102585385.IB", "spread_date": "2026-12-17", "bond_credit_spread_gov": 423.2, "bond_credit_spread_cdb": 410.5, "bond_excess_spread": 272.2}]
      }
      ```
@@ -80,7 +82,7 @@ description: 债券估值取数、价格成交量看板、信用利差与定时�
 ## 7. 监控指标与自然语言对照
 
 - **估值与利差指标（全覆盖等级放行）**：`cb_yield`、`cb_net_price`、`cs_yield`、`cs_net_price`、`spider_yield`、`spider_net_price`、`cfets_yield`、`cfets_net_price`、`spread_gov_bp`（国债利差）、`spread_cdb_bp`（国开利差）、`excess_spread_bp`（超额利差）。
-- **成交指标（需对应成交覆盖）**：`trade_yield`、`dev_cb_bp`（`interbank_spot` 或 `platform_mcp`）、`trade_net_price`（`interbank_spot`、`exchange_daily` 或 `platform_mcp`）。
+- **成交与报价指标（需对应覆盖）**：`trade_yield`、`dev_cb_bp`（`interbank_spot` 或 `platform_mcp`）、`trade_net_price`（`interbank_spot`、`exchange_daily` 或 `platform_mcp`）、`best_bid_yield` / `best_ofr_yield` / `best_bid_net_price` / `best_ofr_net_price`（仅 `platform_mcp`）。
 
 | 自然语言 | CLI 参数 |
 |---|---|
@@ -89,4 +91,5 @@ description: 债券估值取数、价格成交量看板、信用利差与定时�
 | “近三个月” / “今年以来” | `--lookback 3m` / `--start YYYY-01-01` |
 | “看中债和CFETS估值、行权口径” | `--valuations cb,cfets --basis yte` |
 | “国债利差高于 150bp 提醒” | `--rules "bond:... spread_gov_bp > 150"` |
+| “最优买价收益率高于 4.5% 提醒” | `--rules "bond:... best_bid_yield > 4.5"` |
 | “中债估值净价低于100提醒” | `--rules "bond:... cb_net_price < 100"` |

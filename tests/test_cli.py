@@ -32,6 +32,7 @@ def test_cli_precheck_blocks_uncovered_trade_metric(monkeypatch, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] is False
     assert out["ambiguities"][0]["kind"] == "no_permission"
+    assert out["data_availability"][0]["coverage"] == "none"
 
 
 def test_cli_monitor_and_fetch_outputs(monkeypatch, tmp_path, capsys):

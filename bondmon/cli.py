@@ -26,7 +26,7 @@ from bondmon.monitor import (
 from bondmon.profiles import list_profiles, load_profile, save_profile, update_profile
 from bondmon.render.excel import write_workbook
 from bondmon.render.html import render_dashboard
-from bondmon.render.markdown import render_alerts, render_summary
+from bondmon.render.markdown import COVERAGE_EXPLAIN, render_alerts, render_summary
 from bondmon.render.tabular import write_csv, write_json
 from bondmon.resolve import resolve_targets
 from bondmon.sources.api import DmApi
@@ -187,12 +187,26 @@ def main(argv: list[str] | None = None) -> int:
                 if m.item != "trade":
                     ambs.append(Ambiguity("no_permission", m.security_id, [], f"{m.item}: {m.reason}"))
 
+        data_availability = []
+        for tb in all_bonds:
+            cov = trade_coverage(tb, public, cov_cache)
+            avail, miss_desc, cond = COVERAGE_EXPLAIN.get(cov, COVERAGE_EXPLAIN["none"])
+            data_availability.append({
+                "security_id": tb.security_id,
+                "sec_short_name": tb.sec_short_name,
+                "coverage": cov,
+                "available": avail,
+                "expected_missing": miss_desc,
+                "available_when": cond,
+            })
+
         _emit({
             "ok": not ambs,
             "resolved": {
                 "bonds": [b.__dict__ for b in res.bonds],
                 "issuers": [{"name": i.name, "society_code": i.society_code} for i in res.issuers],
             },
+            "data_availability": data_availability,
             "ambiguities": [a.__dict__ for a in ambs],
         })
         return 2 if ambs else 0
@@ -221,14 +235,14 @@ def main(argv: list[str] | None = None) -> int:
         if "md" in outs:
             md_p = out_dir / "summary.md"
             md_p.parent.mkdir(parents=True, exist_ok=True)
-            md_p.write_text(render_summary(sums, missing), encoding="utf-8")
+            md_p.write_text(render_summary(sums, missing, cov_map), encoding="utf-8")
             files.append(str(md_p))
         if "xlsx" in outs:
             files.append(str(write_workbook(rows, sums, out_dir / "workbook.xlsx")))
         if "html" in outs:
             html_p = out_dir / "dashboard.html"
             html_p.parent.mkdir(parents=True, exist_ok=True)
-            html_p.write_text(render_dashboard(rows, sums, f"债券估值与成交看板 ({run_id})", cov_map), encoding="utf-8")
+            html_p.write_text(render_dashboard(rows, sums, f"债券估值与成交看板 ({run_id})", cov_map, missing), encoding="utf-8")
             files.append(str(html_p))
         _emit({"ok": True, "run_id": run_id, "files": files, "summaries": sums, "missing": [m.__dict__ for m in missing]})
         return 0

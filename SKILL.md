@@ -41,12 +41,15 @@ description: 债券估值取数、价格成交量看板与定时阈值监控技�
 
 1. **预检**：先调用 `python -m bondmon precheck --bonds ... --issuers ... --rules "..."`。
 2. **消歧**：若退出码为 `2`（含标的多候选、未找到、阈值可疑、或成交类指标 `no_permission`），把 `ambiguities` 合并为**一次**提问工具批量选择消除，并重新运行 `precheck`，直到返回 `ok: true`。若目标券无成交数据覆盖，提示用户改用估值指标或更换标的，**禁止保存模板**。
-3. **确认监控选项**（一次批量提问）：
+3. **布置前数据覆盖提醒（必须以表格形式向用户确认）**：根据 `precheck` 返回的 `data_availability`，在确认布置前用表格向用户明示提取数据类型与预计暂缺项（例如：“您提取数据类型包括……，其中……预计暂缺，因为……”）：
+   | 标的 | 覆盖等级 | 可提取数据类型 | 预计暂缺数据类型 | 原因与不缺的条件 |
+   |---|---|---|---|---|
+4. **确认监控选项**（一次批量提问）：
    - 去重：`on`（仅首次触发和恢复正常时提醒）/ `off`（每次触发都提醒）
    - 无触发输出：`line`（单行心跳）/ `summary`（全量快照）
    - 告警附图：`on` / `off`
    - 附加产物：`md` / `html` / `csv` / `json` / `xlsx`
-4. **固化**：`python -m bondmon profile save --json "..."`（存解析后的唯一 `security_id` 与 `society_code`），并输出固定提示词：`运行 bondprice-monitor 模板 <模板名>`。
+5. **固化**：`python -m bondmon profile save --json "..."`（存解析后的唯一 `security_id` 与 `society_code`），并输出固定提示词：`运行 bondprice-monitor 模板 <模板名>`。
 
 ## 6. 定时触发运行
 

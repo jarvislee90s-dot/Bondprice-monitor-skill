@@ -48,3 +48,33 @@ def test_mcp_429_circuit_breaker():
     with pytest.raises(McpRateLimited):
         client.basic_info(["258315.SH"])
     assert len(sess.calls) == 1
+
+
+def test_mcp_yield_spread_windows_and_mapping():
+    def _resp(gov_val: float):
+        inner = {
+            "data": [{
+                "bond_code": "102480384.IB",
+                "bond_short_name": "24格力MTN001",
+                "spread_date": "2026-12-10",
+                "bond_credit_spread_gov": gov_val,
+                "bond_credit_spread_cdb": 110.2,
+                "bond_excess_spread": 85.0,
+            }]
+        }
+        payload = {"jsonrpc": "2.0", "id": 1, "result": {"isError": False, "structuredContent": {"result": json.dumps(inner, ensure_ascii=False)}}}
+        return FakeResponse(200, json.dumps(payload, ensure_ascii=False))
+
+    sess = FakeSession([_resp(120.5), _resp(121.0), _resp(122.0)])
+    client = McpClient(Credentials("k", "s", "env"), session=sess)
+    rows = client.yield_spread(["102480384.IB"], date(2026, 12, 1), date(2026, 12, 17))
+    assert len(sess.calls) == 3  # 17 days -> 3 windows (7+7+3)
+    assert sess.calls[0]["params"]["name"] == "bond_yield_spread_data"
+    args0 = sess.calls[0]["params"]["arguments"]
+    assert args0["bond_code_list"] == ["102480384.IB"]
+    assert args0["start_date"] == "2026-12-01" and args0["end_date"] == "2026-12-07"
+    assert "user_message" in args0
+    assert len(rows) == 3
+    assert rows[0]["bond_credit_spread_gov"] == 120.5
+    assert rows[0]["bond_credit_spread_cdb"] == 110.2
+    assert rows[0]["bond_excess_spread"] == 85.0

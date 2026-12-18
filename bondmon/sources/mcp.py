@@ -8,7 +8,7 @@ from typing import Any
 import requests
 
 from bondmon.config import Credentials
-from bondmon.util import clean_records
+from bondmon.util import chunks, clean_records, date_windows
 
 RATE_LIMIT_MARKERS = ("GW-000-4005", "额度已耗尽")
 
@@ -173,3 +173,21 @@ class McpClient:
             {"security_id_list": codes},
             f"查询债券基础信息 {','.join(codes[:3])}",
         )
+
+    def yield_spread(self, codes: list[str], start: date, end: date) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for batch in chunks(codes, 50):
+            for ws, we in date_windows(start, end, 7):
+                out.extend(
+                    self.call(
+                        "bond-market",
+                        "bond_yield_spread_data",
+                        {
+                            "bond_code_list": batch,
+                            "start_date": ws.isoformat(),
+                            "end_date": we.isoformat(),
+                        },
+                        f"查询信用利差 {ws.isoformat()} 至 {we.isoformat()}",
+                    )
+                )
+        return out

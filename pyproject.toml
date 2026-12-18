@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bondprice-monitor"
+version = "0.1.0"
+description = "DM PythonAPI + MCP bond price monitor skill and CLI"
+requires-python = ">=3.10"
+dependencies = [
+    "pandas>=1.5.0",
+    "requests>=2.28.0",
+    "gmssl>=3.2.0",
+    "python-dotenv>=1.0.0",
+    "openpyxl>=3.1.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

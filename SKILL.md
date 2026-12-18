@@ -5,14 +5,25 @@ description: 债券估值取数、价格成交量看板、信用利差与定时�
 
 # Bondprice-monitor 对话协议
 
-所有取数、覆盖判定、计算、规则判断与渲染均由 `python -m bondmon` 完成；本技能只负责自然语言意图识别、批量提问引导与参数映射。
+> **核心铁律（必须严格遵守）**：
+> 1. **严禁手写 HTML / ECharts / SVG / Excel / 统计脚本**。所有看板（`dashboard.html`）、Excel（`workbook.xlsx`）、摘要（`summary.md`）、CSV/JSON 与告警必须调用 `python -m bondmon` 生成并直接交付其 `output/<run_id>/` 产物。
+> 2. 若 `python -m bondmon` 因缺包失败（云端 `--ingest` 模式仅依赖标准库与 `openpyxl`），先尝试 `pip install -q openpyxl`（或 `pip install -q -r requirements.txt`）；若仍失败须如实报错排查，**严禁静默绕过改为模型手写 HTML**。
 
 ## 0. 环境自动路由（DMaster 云端 vs 本地）
 
-- **DMaster 云端模式**：若当前对话已挂载 DM 平台原生 MCP 工具（可见 `bond_market_data_date`、`bond_realtime_quote`、`bond_valuation`、`bond_yield_spread_data`、`bond_outstanding_bonds`），自动走云端模式：
-  1. 先调用平台原生 MCP 拉取全量数据并按 `--ingest` Schema 落盘至 `state/ingest/<run_id>.json`；
-  2. 随后将 `--ingest state/ingest/<run_id>.json` 传给 `bondmon precheck` / `bondmon fetch` / `bondmon monitor`，无需本地 AppKey。
-  3. **平台成交口径 3 项约定**：
+- **DMaster 云端模式**：若当前对话已挂载 DM 平台原生 MCP 工具（可见 `bond_market_data_date`、`bond_realtime_quote`、`bond_valuation`、`bond_yield_spread_data`、`bond_outstanding_bonds`），自动走云端模式，**固定按以下 3 步执行**：
+  1. 调用平台原生 MCP 拉取全量数据，并按下方 `--ingest` Schema 写入 `state/ingest/<run_id>.json`：
+     ```json
+     {
+       "bonds": [{"security_id": "102585385.IB", "sec_short_name": "25大横琴MTN002", "issuer_name": "..."}],
+       "valuations": [{"security_id": "102585385.IB", "valuation_date": "2026-12-17", "valuation_source": 1, "valuation_type": "推荐", "valuation_yield": 5.2763, "valuation_net_price": 96.97}],
+       "trades": [{"security_id": "102585385.IB", "trade_date": "2026-12-17", "source": 1, "net_price": 96.95, "yield": 5.28, "closing_yte": 5.28, "closing_ytm": 5.30, "trading_num": 5, "tkn_trade_num": 3, "gvn_trade_num": 2, "trd_trade_num": 0}],
+       "spreads": [{"bond_code": "102585385.IB", "spread_date": "2026-12-17", "bond_credit_spread_gov": 423.2, "bond_credit_spread_cdb": 410.5, "bond_excess_spread": 272.2}]
+     }
+     ```
+  2. 执行 `python -m bondmon fetch --bonds ... --lookback ... --valuations cb --basis ... --outputs ... --ingest state/ingest/<run_id>.json`（或 `precheck` / `monitor --ingest ...`），无需本地 AppKey。
+  3. 读取命令返回的 `files` 列表，直接交付生成的 `dashboard.html`、`workbook.xlsx` 等文件，**不要自行重绘或改写文件名**。
+  4. **平台成交口径 3 项约定**：
      - 含权债口径对齐：`--basis ytm` 取 `closing_ytm`，`--basis yte`/`recommend` 取 `closing_yte` 或 `yield`；
      - `tkn_trade_num`/`gvn_trade_num`/`trd_trade_num` 仅经纪商（`source=1`）有，且平台接口不返回成交金额；
      - 偏离中债估值超 `300 bp` 或净价偏离超 `5 元` 自动标注 `is_outlier=True`（不剔除），提醒逐笔核实。

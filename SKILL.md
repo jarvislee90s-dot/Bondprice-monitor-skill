@@ -59,12 +59,12 @@ description: 债券估值取数、价格成交量看板、信用利差与定时�
    - 去重：`on`（仅首次触发和恢复正常时提醒）/ `off`（每次触发都提醒）
    - 无触发输出：`line`（单行心跳）/ `summary`（全量快照）
    - 告警附图：`on` / `off`
-   - 附加产物：`md` / `html` / `csv` / `json` / `xlsx`
+   - 附加落盘产物：`xlsx`（3-Sheet Excel）/ `csv` / `json` / `html` / `md`
 5. **固化**：`python -m bondmon profile save --json "..."`（存解析后的唯一 `security_id` 与 `society_code`），并输出固定提示词：`运行 bondprice-monitor 模板 <模板名>`。
 
 ## 6. 定时触发运行
 
-直接运行 `python -m bondmon monitor --profile <模板名> [--ingest ...]`。**全程不提问**；若出现异常或当日无成交，直接输出“需人工确认（原因）”或“当日无成交”，标为数据缺失。
+直接运行 `python -m bondmon monitor --profile <模板名> [--ingest ...] [--outputs xlsx,csv]`。**全程不提问**；若模板 `outputs` 或 `--outputs` 包含 `xlsx`/`csv`/`json`/`html`/`md`，会在 `output/<run_id>/` 顺带落盘对应文件（含 3-Sheet Excel）并在末尾附带路径。若出现异常或当日无成交，直接输出“需人工确认（原因）”或“当日无成交”，标为数据缺失。
 
 ## 7. 监控指标与自然语言对照
 

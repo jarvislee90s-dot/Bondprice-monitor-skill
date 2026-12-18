@@ -156,3 +156,46 @@ def test_cli_monitor_society_code_quiet_summary_and_alert_chart(monkeypatch, tmp
     assert rc3 == 0
     out3 = json.loads(capsys.readouterr().out)
     assert len(out3["notify"]) == 1 and out3["notify"][0]["notify_status"] == "still_triggered"
+
+
+def test_cli_monitor_writes_excel_and_files_from_profile_and_override(monkeypatch, tmp_path, capsys):
+    import openpyxl
+    from bondmon.profiles import save_profile
+
+    monkeypatch.setattr("bondmon.cli.BASE_DIR", tmp_path)
+    monkeypatch.delenv("INNO_APP_KEY", raising=False)
+    monkeypatch.delenv("INNO_APP_SECRET", raising=False)
+
+    ingest_data = {
+        "bonds": [{"security_id": "258315.SH", "sec_short_name": "25枣庄01", "issuer_name": "鲁南发展"}],
+        "valuations": [{"security_id": "258315.SH", "valuation_date": "2026-12-18", "valuation_source": 1, "valuation_type": "推荐", "valuation_yield": 2.30, "valuation_net_price": 102.0}],
+        "trades": [
+            {"security_id": "258315.SH", "sec_short_name": "25枣庄01", "trade_date": "2026-12-18", "source": 1, "net_price": 102.1, "closing_yte": 2.35, "trading_num": 2, "tkn_trade_num": 1, "gvn_trade_num": 1, "trd_trade_num": 0},
+            {"security_id": "258315.SH", "sec_short_name": "25枣庄01", "trade_date": "2026-12-18", "source": 4, "net_price": 102.0, "closing_yte": 2.32, "trading_num": 1},
+        ],
+        "spreads": [{"bond_code": "258315.SH", "spread_date": "2026-12-18", "bond_credit_spread_gov": 90.0, "bond_credit_spread_cdb": 80.0, "bond_excess_spread": 50.0}],
+    }
+    ingest_p = tmp_path / "ingest.json"
+    ingest_p.write_text(json.dumps(ingest_data, ensure_ascii=False), encoding="utf-8")
+
+    save_profile(tmp_path / "profiles", {
+        "name": "落盘模板", "mode": "schedule", "created_at": "t", "last_used_at": "t",
+        "targets": {"bonds": [{"security_id": "258315.SH", "sec_short_name": "25枣庄01"}], "issuers": []},
+        "window": {"lookback": "1m", "start": None, "end": None}, "valuations": ["cb"],
+        "basis": "recommend", "trade_overlay": "on", "outputs": ["xlsx", "csv"],
+        "rules": ["bond:258315.SH cb_yield > 3.0"], "dedup": "on", "quiet_mode": "line", "alert_chart": "off",
+    })
+
+    rc = main(["monitor", "--profile", "落盘模板", "--ingest", str(ingest_p)])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert len(out["files"]) == 2
+    xlsx_path = next(p for p in out["files"] if p.endswith("workbook.xlsx"))
+    wb = openpyxl.load_workbook(xlsx_path)
+    assert wb.sheetnames == ["明细", "区间统计", "成交明细(分来源)"]
+    assert "workbook.xlsx" in out["markdown"]
+
+    rc2 = main(["monitor", "--profile", "落盘模板", "--ingest", str(ingest_p), "--outputs", "xlsx"])
+    assert rc2 == 0
+    out2 = json.loads(capsys.readouterr().out)
+    assert len(out2["files"]) == 1 and out2["files"][0].endswith("workbook.xlsx")

@@ -153,6 +153,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_mon.add_argument("--dedup", choices=("on", "off"), default=None)
     p_mon.add_argument("--quiet-mode", choices=("line", "summary"), default=None)
     p_mon.add_argument("--alert-chart", choices=("on", "off"), default=None)
+    p_mon.add_argument("--outputs", default=None)
 
     p_prof = sub.add_parser("profile", parents=[common])
     psub = p_prof.add_subparsers(dest="paction", required=True)
@@ -398,11 +399,22 @@ def main(argv: list[str] | None = None) -> int:
         notify, new_state = apply_dedup(evals, prev, dedup_on, now_s)
         store.save(prof["name"], new_state)
 
+        if args.outputs is not None:
+            file_outs = set(_split_csv(args.outputs)) & {"csv", "json", "md", "xlsx", "html"}
+        else:
+            file_outs = set(prof.get("outputs") or []) & {"csv", "json", "xlsx", "html"}
+
         chart_path: str | None = None
-        if alert_chart_on and notify:
-            end_d = date.today()
-            start_d = end_d - timedelta(days=14)
-            c_rows, _, _ = fetch_history_bundle(
+        files: list[str] = []
+        need_history = (alert_chart_on and bool(notify)) or bool(file_outs)
+        if need_history:
+            win = prof.get("window") if isinstance(prof.get("window"), dict) else {}
+            if win.get("start") or win.get("lookback"):
+                start_d, end_d = _parse_window(win.get("start"), win.get("end"), win.get("lookback") or "1m")
+            else:
+                end_d = date.today()
+                start_d = end_d - timedelta(days=14)
+            c_rows, c_trade_details, c_missing = fetch_history_bundle(
                 api, mcp, public, archive, unique_bonds, start_d, end_d,
                 prof.get("valuations", ["cb"]), prof.get("basis", "recommend"),
                 prof.get("trade_overlay", "on") == "on",
@@ -415,16 +427,36 @@ def main(argv: list[str] | None = None) -> int:
                 else {}
             )
             run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
-            chart_p = BASE_DIR / "output" / run_id / "alert_dashboard.html"
-            chart_p.parent.mkdir(parents=True, exist_ok=True)
-            chart_p.write_text(render_dashboard(c_rows, c_sums, f"告警走势：{prof['name']} ({run_id})", c_cov), encoding="utf-8")
-            chart_path = str(chart_p)
+            out_dir = BASE_DIR / "output" / run_id
+            if alert_chart_on and notify:
+                chart_p = out_dir / "alert_dashboard.html"
+                chart_p.parent.mkdir(parents=True, exist_ok=True)
+                chart_p.write_text(render_dashboard(c_rows, c_sums, f"告警走势：{prof['name']} ({run_id})", c_cov, c_missing), encoding="utf-8")
+                chart_path = str(chart_p)
+            if "csv" in file_outs:
+                files.append(str(write_csv(c_rows, out_dir / "data.csv")))
+            if "json" in file_outs:
+                files.append(str(write_json(c_rows, out_dir / "data.json")))
+            if "md" in file_outs:
+                md_p = out_dir / "summary.md"
+                md_p.parent.mkdir(parents=True, exist_ok=True)
+                md_p.write_text(render_summary(c_sums, c_missing, c_cov), encoding="utf-8")
+                files.append(str(md_p))
+            if "xlsx" in file_outs:
+                files.append(
+                    str(write_workbook(c_rows, c_sums, out_dir / "workbook.xlsx", trade_details=c_trade_details if c_trade_details else None))
+                )
+            if "html" in file_outs:
+                html_p = out_dir / "dashboard.html"
+                html_p.parent.mkdir(parents=True, exist_ok=True)
+                html_p.write_text(render_dashboard(c_rows, c_sums, f"监控看板：{prof['name']} ({run_id})", c_cov, c_missing), encoding="utf-8")
+                files.append(str(html_p))
 
         md = render_alerts(
             notify, prof["name"], len(unique_bonds), now_s,
-            quiet_mode=quiet_mode, snapshots=snaps, chart_path=chart_path,
+            quiet_mode=quiet_mode, snapshots=snaps, chart_path=chart_path, files=files,
         )
-        _emit({"ok": True, "notify": notify, "markdown": md, "chart_path": chart_path})
+        _emit({"ok": True, "notify": notify, "markdown": md, "chart_path": chart_path, "files": files})
         return 0
 
     return 1

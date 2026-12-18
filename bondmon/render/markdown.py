@@ -61,7 +61,13 @@ def render_alerts(
     quiet_mode: str = "line",
     snapshots: dict[str, Snapshot] | None = None,
     chart_path: str | None = None,
+    files: list[str] | None = None,
 ) -> str:
+    file_footer = (
+        ["", "已落盘产物："] + [f"- `{p}`" for p in files]
+        if files
+        else []
+    )
     if not notify:
         if quiet_mode == "summary" and snapshots:
             lines = [
@@ -78,8 +84,12 @@ def render_alerts(
                     f"{_fmt(snap.values.get('trade_yield'))} | {_fmt(snap.values.get('trade_net_price'))} | "
                     f"{snap.data_time or '-'} | {src} |"
                 )
+            lines.extend(file_footer)
             return "\n".join(lines) + "\n"
-        return f"{now} 检查 {checked} 只券，无触发 [模板: {profile_name}]"
+        base = f"{now} 检查 {checked} 只券，无触发 [模板: {profile_name}]"
+        if file_footer:
+            return base + "\n" + "\n".join(file_footer) + "\n"
+        return base
     lines = [
         f"# 监控提醒：{profile_name} ({now})",
         "",
@@ -94,4 +104,5 @@ def render_alerts(
         )
     if chart_path:
         lines.extend(["", f"告警走势图：`{chart_path}`"])
+    lines.extend(file_footer)
     return "\n".join(lines) + "\n"

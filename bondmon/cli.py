@@ -11,8 +11,9 @@ from typing import Any
 from bondmon.analyze import summarize
 from bondmon.config import CredentialError, load_credentials
 from bondmon.coverage import trade_coverage
-from bondmon.fetch import fetch_history, fetch_snapshots
-from bondmon.models import Ambiguity, BondRef
+from bondmon.fetch import fetch_history, fetch_history_bundle, fetch_snapshots
+from bondmon.ingest import IngestBundle, load_ingest
+from bondmon.models import Ambiguity, BondRef, IssuerRef
 from bondmon.monitor import (
     RuleError,
     StateStore,
@@ -28,9 +29,9 @@ from bondmon.render.excel import write_workbook
 from bondmon.render.html import render_dashboard
 from bondmon.render.markdown import COVERAGE_EXPLAIN, render_alerts, render_summary
 from bondmon.render.tabular import write_csv, write_json
-from bondmon.resolve import resolve_targets
-from bondmon.sources.api import DmApi
-from bondmon.sources.mcp import McpClient
+from bondmon.resolve import Resolution, resolve_targets
+from bondmon.sources.api import ApiError, DmApi
+from bondmon.sources.mcp import McpClient, McpError
 from bondmon.sources.public import PublicSource, SpotDealArchive
 
 BASE_DIR = Path(__file__).resolve().parents[1]
@@ -51,6 +52,66 @@ def _parse_window(start_s: str | None, end_s: str | None, lookback: str | None) 
 
 def _emit(payload: dict[str, Any]) -> None:
     print(json.dumps(payload, ensure_ascii=False))
+
+
+def _cov(b: BondRef, public: Any, cache: dict[str, str], source_mode: str) -> str:
+    if source_mode == "auto":
+        return trade_coverage(b, public, cache)
+    return trade_coverage(b, public, cache, source_mode=source_mode)
+
+
+def _resolve_from_ingest(
+    ingest: IngestBundle, bonds: list[str], issuers: list[str]
+) -> Resolution:
+    res = Resolution()
+    all_rows = ingest.bonds
+    if not bonds and not issuers:
+        for r in all_rows:
+            sid = str(r.get("security_id") or "").strip()
+            if sid:
+                res.bonds.append(BondRef(sid, str(r.get("sec_short_name") or ""), r.get("issuer_name")))
+        return res
+
+    for token in bonds:
+        t = token.strip()
+        if not t:
+            continue
+        hits = [
+            BondRef(str(r.get("security_id") or ""), str(r.get("sec_short_name") or ""), r.get("issuer_name"))
+            for r in all_rows
+            if str(r.get("security_id") or "").upper() == t.upper() or str(r.get("sec_short_name") or "") == t
+        ]
+        if not hits:
+            # Allow passing code directly when ingest.bonds is omitted
+            if "." in t:
+                res.bonds.append(BondRef(t.upper(), t.upper()))
+            else:
+                res.ambiguities.append(Ambiguity("not_found", t, [], f"未在 ingest 中找到债券：{t}"))
+        elif len(hits) > 1:
+            res.ambiguities.append(Ambiguity("multiple", t, [h.__dict__ for h in hits], f"债券 {t} 匹配多个候选"))
+        else:
+            res.bonds.append(hits[0])
+
+    for token in issuers:
+        t = token.strip()
+        if not t:
+            continue
+        hits = [
+            r for r in all_rows
+            if str(r.get("issuer_name") or "") == t or str(r.get("society_code") or "") == t
+        ]
+        if not hits:
+            res.ambiguities.append(Ambiguity("not_found", t, [], f"未在 ingest 中找到发行人：{t}"))
+        else:
+            name = str(hits[0].get("issuer_name") or t)
+            soc = str(hits[0].get("society_code") or name)
+            brefs = [
+                BondRef(str(r.get("security_id") or ""), str(r.get("sec_short_name") or ""), name)
+                for r in hits
+                if r.get("security_id")
+            ]
+            res.issuers.append(IssuerRef(name=name, society_code=soc, bonds=brefs))
+    return res
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -75,6 +136,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_fetch.add_argument("--basis", default="recommend")
     p_fetch.add_argument("--trade-overlay", choices=("on", "off"), default="on")
     p_fetch.add_argument("--outputs", default="csv,html")
+    p_fetch.add_argument("--ingest", default=None)
 
     p_pre = sub.add_parser("precheck", parents=[common])
     p_pre.add_argument("--bonds", default="")
@@ -82,9 +144,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--rules", action="append", default=[])
     p_pre.add_argument("--valuations", default="cb,cs")
     p_pre.add_argument("--basis", default="recommend")
+    p_pre.add_argument("--ingest", default=None)
+    p_pre.add_argument("--source-mode", choices=("auto", "local", "platform_mcp"), default="auto")
 
     p_mon = sub.add_parser("monitor", parents=[common])
     p_mon.add_argument("--profile", required=True)
+    p_mon.add_argument("--ingest", default=None)
+    p_mon.add_argument("--dedup", choices=("on", "off"), default=None)
+    p_mon.add_argument("--quiet-mode", choices=("line", "summary"), default=None)
+    p_mon.add_argument("--alert-chart", choices=("on", "off"), default=None)
 
     p_prof = sub.add_parser("profile", parents=[common])
     psub = p_prof.add_subparsers(dest="paction", required=True)
@@ -124,15 +192,24 @@ def main(argv: list[str] | None = None) -> int:
             _emit({"ok": True, "profile": p})
             return 0
 
-    try:
-        creds = load_credentials(args.app_key, args.app_secret, dotenv_path=BASE_DIR / ".env")
-    except CredentialError as exc:
-        _emit({"ok": False, "error": str(exc)})
-        return 3
+    ingest_path = getattr(args, "ingest", None)
+    ingest_bundle: IngestBundle | None = load_ingest(Path(ingest_path)) if ingest_path else None
+    source_mode = getattr(args, "source_mode", "auto")
+    if ingest_bundle is not None:
+        source_mode = "platform_mcp"
 
-    api = DmApi(creds)
-    mcp = McpClient(creds)
-    public = PublicSource()
+    api: Any = None
+    mcp: Any = None
+    if ingest_bundle is None and source_mode != "platform_mcp":
+        try:
+            creds = load_credentials(args.app_key, args.app_secret, dotenv_path=BASE_DIR / ".env")
+        except CredentialError as exc:
+            _emit({"ok": False, "error": str(exc)})
+            return 3
+        api = DmApi(creds)
+        mcp = McpClient(creds)
+
+    public = PublicSource() if ingest_bundle is None else None
     archive = SpotDealArchive(BASE_DIR / "state" / "spot_deal")
 
     if args.cmd == "resolve":
@@ -158,7 +235,16 @@ def main(argv: list[str] | None = None) -> int:
             except RuleError as exc:
                 ambs.append(Ambiguity("not_found", raw, [], str(exc)))
 
-        res = resolve_targets(api, mcp, _split_csv(args.bonds), _split_csv(args.issuers))
+        if ingest_bundle is not None:
+            res = _resolve_from_ingest(ingest_bundle, _split_csv(args.bonds), _split_csv(args.issuers))
+        elif source_mode == "platform_mcp" and api is None:
+            res = Resolution(
+                bonds=[BondRef(c.upper(), c.upper()) for c in _split_csv(args.bonds)],
+                issuers=[],
+                ambiguities=[],
+            )
+        else:
+            res = resolve_targets(api, mcp, _split_csv(args.bonds), _split_csv(args.issuers))
         ambs.extend(res.ambiguities)
         all_bonds = list({b.security_id: b for b in (res.bonds + [b for i in res.issuers for b in i.bonds])}.values())
 
@@ -170,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
                     b for i in res.issuers if i.name == r.target for b in i.bonds
                 ]
                 for tb in target_bonds:
-                    cov = trade_coverage(tb, public, cov_cache)
+                    cov = _cov(tb, public, cov_cache, source_mode)
                     if cov not in need:
                         ambs.append(
                             Ambiguity(
@@ -181,15 +267,17 @@ def main(argv: list[str] | None = None) -> int:
                             )
                         )
 
-        if all_bonds and not ambs:
-            _, missing = fetch_snapshots(api, mcp, public, archive, all_bonds, _split_csv(args.valuations), args.basis)
+        if all_bonds and not ambs and (ingest_bundle is not None or api is not None):
+            _, missing = fetch_snapshots(
+                api, mcp, public, archive, all_bonds, _split_csv(args.valuations), args.basis, ingest=ingest_bundle
+            )
             for m in missing:
-                if m.item != "trade":
+                if m.item not in ("trade", "spread"):
                     ambs.append(Ambiguity("no_permission", m.security_id, [], f"{m.item}: {m.reason}"))
 
         data_availability = []
         for tb in all_bonds:
-            cov = trade_coverage(tb, public, cov_cache)
+            cov = _cov(tb, public, cov_cache, source_mode)
             avail, miss_desc, cond = COVERAGE_EXPLAIN.get(cov, COVERAGE_EXPLAIN["none"])
             data_availability.append({
                 "security_id": tb.security_id,
@@ -212,18 +300,33 @@ def main(argv: list[str] | None = None) -> int:
         return 2 if ambs else 0
 
     if args.cmd == "fetch":
-        res = resolve_targets(api, mcp, _split_csv(args.bonds), _split_csv(args.issuers))
+        if ingest_bundle is not None:
+            res = _resolve_from_ingest(ingest_bundle, _split_csv(args.bonds), _split_csv(args.issuers))
+        else:
+            res = resolve_targets(api, mcp, _split_csv(args.bonds), _split_csv(args.issuers))
         if res.ambiguities:
             _emit({"ok": False, "ambiguities": [a.__dict__ for a in res.ambiguities]})
             return 2
         all_bonds = list({b.security_id: b for b in (res.bonds + [b for i in res.issuers for b in i.bonds])}.values())
         start_d, end_d = _parse_window(args.start, args.end, args.lookback)
-        rows, missing = fetch_history(
-            api, mcp, public, archive, all_bonds, start_d, end_d,
-            _split_csv(args.valuations), args.basis, args.trade_overlay == "on",
-        )
+        if ingest_bundle is not None:
+            rows, trade_details, missing = fetch_history_bundle(
+                api, mcp, public, archive, all_bonds, start_d, end_d,
+                _split_csv(args.valuations), args.basis, args.trade_overlay == "on",
+                ingest=ingest_bundle,
+            )
+        else:
+            rows, missing = fetch_history(
+                api, mcp, public, archive, all_bonds, start_d, end_d,
+                _split_csv(args.valuations), args.basis, args.trade_overlay == "on",
+            )
+            trade_details = []
         sums = summarize(rows)
-        cov_map = {b.security_id: trade_coverage(b, public, {}) for b in all_bonds} if args.trade_overlay == "on" else {}
+        cov_map = (
+            {b.security_id: _cov(b, public, {}, source_mode) for b in all_bonds}
+            if args.trade_overlay == "on"
+            else {}
+        )
         run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
         out_dir = BASE_DIR / "output" / run_id
         files: list[str] = []
@@ -238,7 +341,9 @@ def main(argv: list[str] | None = None) -> int:
             md_p.write_text(render_summary(sums, missing, cov_map), encoding="utf-8")
             files.append(str(md_p))
         if "xlsx" in outs:
-            files.append(str(write_workbook(rows, sums, out_dir / "workbook.xlsx")))
+            files.append(
+                str(write_workbook(rows, sums, out_dir / "workbook.xlsx", trade_details=trade_details if trade_details else None))
+            )
         if "html" in outs:
             html_p = out_dir / "dashboard.html"
             html_p.parent.mkdir(parents=True, exist_ok=True)
@@ -252,23 +357,74 @@ def main(argv: list[str] | None = None) -> int:
         bonds = [BondRef(b["security_id"], b.get("sec_short_name", "")) for b in prof["targets"].get("bonds", [])]
         issuer_map: dict[str, list[str]] = {}
         for iss in prof["targets"].get("issuers", []):
-            res = resolve_targets(api, mcp, [], [iss["name"]])
-            if res.issuers:
-                issuer_map[iss["name"]] = [b.security_id for b in res.issuers[0].bonds]
-                bonds.extend(res.issuers[0].bonds)
+            iss_bonds: list[BondRef] = []
+            if ingest_bundle is not None:
+                res = _resolve_from_ingest(ingest_bundle, [], [iss["name"]])
+                if res.issuers:
+                    iss_bonds = res.issuers[0].bonds
             else:
-                issuer_map[iss["name"]] = []
+                soc = iss.get("society_code")
+                if api is not None and soc:
+                    try:
+                        raw_rows = api.outstanding_bonds(society_code=soc)
+                        iss_bonds = [
+                            BondRef(str(r.get("security_id") or ""), str(r.get("sec_short_name") or ""), iss["name"])
+                            for r in raw_rows
+                            if r.get("security_id")
+                        ]
+                    except ApiError:
+                        iss_bonds = []
+                if not iss_bonds:
+                    res = resolve_targets(api, mcp, [], [iss["name"]])
+                    if res.issuers:
+                        iss_bonds = res.issuers[0].bonds
+            issuer_map[iss["name"]] = [b.security_id for b in iss_bonds]
+            bonds.extend(iss_bonds)
+
         unique_bonds = list({b.security_id: b for b in bonds}.values())
-        snaps, _ = fetch_snapshots(api, mcp, public, archive, unique_bonds, prof.get("valuations", ["cb"]), prof.get("basis", "recommend"))
+        snaps, _ = fetch_snapshots(
+            api, mcp, public, archive, unique_bonds,
+            prof.get("valuations", ["cb"]), prof.get("basis", "recommend"),
+            ingest=ingest_bundle,
+        )
         rules = [parse_rule(r) for r in prof.get("rules", [])]
         evals = evaluate(rules, snaps, issuer_map)
         now_s = datetime.now().strftime("%H:%M")
         store = StateStore(BASE_DIR / "state")
         prev = store.load(prof["name"])
-        notify, new_state = apply_dedup(evals, prev, prof.get("dedup") == "on", now_s)
+        dedup_on = (args.dedup or prof.get("dedup")) == "on"
+        quiet_mode = args.quiet_mode or prof.get("quiet_mode", "line")
+        alert_chart_on = (args.alert_chart or prof.get("alert_chart")) == "on"
+        notify, new_state = apply_dedup(evals, prev, dedup_on, now_s)
         store.save(prof["name"], new_state)
-        md = render_alerts(notify, prof["name"], len(unique_bonds), now_s)
-        _emit({"ok": True, "notify": notify, "markdown": md})
+
+        chart_path: str | None = None
+        if alert_chart_on and notify:
+            end_d = date.today()
+            start_d = end_d - timedelta(days=14)
+            c_rows, _, _ = fetch_history_bundle(
+                api, mcp, public, archive, unique_bonds, start_d, end_d,
+                prof.get("valuations", ["cb"]), prof.get("basis", "recommend"),
+                prof.get("trade_overlay", "on") == "on",
+                ingest=ingest_bundle,
+            )
+            c_sums = summarize(c_rows)
+            c_cov = (
+                {b.security_id: _cov(b, public, {}, source_mode) for b in unique_bonds}
+                if prof.get("trade_overlay", "on") == "on"
+                else {}
+            )
+            run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
+            chart_p = BASE_DIR / "output" / run_id / "alert_dashboard.html"
+            chart_p.parent.mkdir(parents=True, exist_ok=True)
+            chart_p.write_text(render_dashboard(c_rows, c_sums, f"告警走势：{prof['name']} ({run_id})", c_cov), encoding="utf-8")
+            chart_path = str(chart_p)
+
+        md = render_alerts(
+            notify, prof["name"], len(unique_bonds), now_s,
+            quiet_mode=quiet_mode, snapshots=snaps, chart_path=chart_path,
+        )
+        _emit({"ok": True, "notify": notify, "markdown": md, "chart_path": chart_path})
         return 0
 
     return 1

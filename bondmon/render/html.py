@@ -1,4 +1,4 @@
-"""Single-file offline ECharts dashboard (valuation lines + net-price bars + trade overlay + PNG export)."""
+"""Single-file offline ECharts dashboard (valuation lines + net-price bars + outlier highlight + PNG export)."""
 from __future__ import annotations
 
 from html import escape
@@ -12,6 +12,7 @@ from bondmon.models import MissingItem
 ECHARTS_JS_PATH = Path(__file__).resolve().parent / "assets" / "echarts.min.js"
 
 COVERAGE_EXPLAIN = {
+    "platform_mcp": ("估值 + 利差 + 平台全来源成交（含经纪商 TKN/GVN/交易所/固收）", "非经纪商来源无 TKN/GVN/TRD", "DMaster 云端原生 MCP 全覆盖"),
     "interbank_spot": ("仅当日快照", "缺少历史成交序列（当日无成交时为空）", "每日定时运行归档后逐步累积历史；银行间当日有成交即不缺"),
     "exchange_daily": ("日线收盘净价+成交量", "缺少成交收益率（新浪日线无收益率字段）", "仅提供收盘净价与成交量；如需成交收益率需开通 DM 行情或换银行间券"),
     "none": ("仅估值（无公开成交）", "缺少成交净价、成交收益率与成交量", "私募债/上固收券无公开行情；改用交易所公募债（如上交所/深交所公募债）或银行间券（.IB）即有成交数据"),
@@ -20,6 +21,10 @@ COVERAGE_EXPLAIN = {
 
 def _dom_id(sid: str) -> str:
     return "chart_" + re.sub(r"[^0-9A-Za-z_]", "_", sid)
+
+
+def _fmt(val: Any) -> str:
+    return "-" if val is None else str(val)
 
 
 def render_dashboard(
@@ -69,28 +74,37 @@ def render_dashboard(
         cb_y = [g.get("cb_yield") for g in grp]
         cs_y = [g.get("cs_yield") for g in grp]
         sp_y = [g.get("spider_yield") for g in grp]
+        cf_y = [g.get("cfets_yield") for g in grp]
         cb_p = [g.get("cb_net_price") for g in grp]
         tr_p = [g.get("trade_net_price") for g in grp]
-        tr_y = [g.get("trade_yield") for g in grp]
+        tr_y = [
+            {"value": g.get("trade_yield"), "itemStyle": {"color": "#dc2626"}, "symbolSize": 12}
+            if (g.get("is_outlier") and g.get("trade_yield") is not None)
+            else g.get("trade_yield")
+            for g in grp
+        ]
         vols = [g.get("trade_volume") or 0 for g in grp]
         cov_tag = escape(cov.get(sid, "none"))
         s = sum_by_sid.get(sid, {})
+        out_cnt = sum(1 for g in grp if g.get("is_outlier"))
+        out_badge = f" <span class='badge-warn'>含 {out_cnt} 笔疑似离群成交</span>" if out_cnt else ""
         kpi_html = (
             f"<div class='kpi'>"
-            f"<span>期初/期末中债: <b>{s.get('first_cb_yield', '-')}</b>% → <b>{s.get('last_cb_yield', '-')}</b>% ({s.get('change_bp', '-')} BP)</span>"
-            f"<span>成交天数: <b>{s.get('trade_days', 0)}</b></span>"
-            f"<span>总成交量: <b>{s.get('total_volume', 0)}</b></span>"
-            f"<span>均偏离中债: <b>{s.get('avg_dev_cb_bp', '-')}</b> BP</span>"
+            f"<span>期初/期末中债: <b>{_fmt(s.get('first_cb_yield'))}</b>% → <b>{_fmt(s.get('last_cb_yield'))}</b>% ({_fmt(s.get('change_bp'))} BP)</span>"
+            f"<span>期末国债利差: <b>{_fmt(s.get('last_spread_gov_bp'))}</b> BP</span>"
+            f"<span>成交天数: <b>{_fmt(s.get('trade_days', 0))}</b></span>"
+            f"<span>总成交量: <b>{_fmt(s.get('total_volume', 0))}</b></span>"
+            f"<span>均偏离中债: <b>{_fmt(s.get('avg_dev_cb_bp'))}</b> BP</span>"
             f"</div>"
         )
         cards_html.append(
-            f'<div class="card"><div class="card-head"><div><h3>{escape(sid)} {escape(str(name))} <small>[成交覆盖: {cov_tag}]</small></h3>{kpi_html}</div>'
+            f'<div class="card"><div class="card-head"><div><h3>{escape(sid)} {escape(str(name))} <small>[成交覆盖: {cov_tag}]</small>{out_badge}</h3>{kpi_html}</div>'
             f'<button onclick="exportPng(\'{cid}\', \'{escape(sid)}\')">导出 PNG</button></div>'
             f'<div id="{cid}" class="chart"></div></div>'
         )
         option = {
             "tooltip": {"trigger": "axis", "axisPointer": {"type": "cross"}},
-            "legend": {"data": ["中债估值", "中证估值", "上清所估值", "成交收益率", "中债净价", "成交净价", "成交量"]},
+            "legend": {"data": ["中债估值", "中证估值", "上清所估值", "CFETS估值", "成交收益率", "中债净价", "成交净价", "成交量"]},
             "axisPointer": {"link": [{"xAxisIndex": "all"}]},
             "grid": [{"left": 60, "right": 60, "top": 46, "height": "46%"}, {"left": 60, "right": 60, "top": "66%", "height": "22%"}],
             "xAxis": [{"type": "category", "data": dates, "gridIndex": 0}, {"type": "category", "data": dates, "gridIndex": 1}],
@@ -103,6 +117,7 @@ def render_dashboard(
                 {"name": "中债估值", "type": "line", "data": cb_y, "xAxisIndex": 0, "yAxisIndex": 0, "z": 5},
                 {"name": "中证估值", "type": "line", "data": cs_y, "xAxisIndex": 0, "yAxisIndex": 0, "z": 5},
                 {"name": "上清所估值", "type": "line", "data": sp_y, "xAxisIndex": 0, "yAxisIndex": 0, "z": 5},
+                {"name": "CFETS估值", "type": "line", "data": cf_y, "xAxisIndex": 0, "yAxisIndex": 0, "z": 5},
                 {"name": "成交收益率", "type": "scatter", "data": tr_y, "xAxisIndex": 0, "yAxisIndex": 0, "z": 6},
                 {"name": "中债净价", "type": "bar", "data": cb_p, "xAxisIndex": 0, "yAxisIndex": 1, "barMaxWidth": 10, "itemStyle": {"opacity": 0.45}},
                 {"name": "成交净价", "type": "bar", "data": tr_p, "xAxisIndex": 0, "yAxisIndex": 1, "barMaxWidth": 10, "itemStyle": {"opacity": 0.75}},
@@ -121,6 +136,7 @@ def render_dashboard(
         ".card{background:#fff;border-radius:8px;padding:16px;margin-bottom:20px;box-shadow:0 1px 4px rgba(0,0,0,.08);}"
         ".card-head{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:8px;}"
         ".kpi{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:#4b5563;margin-top:4px;}"
+        ".badge-warn{background:#fef2f2;color:#dc2626;border:1px solid #fecaca;border-radius:4px;padding:2px 6px;font-size:12px;font-weight:normal;margin-left:8px;}"
         ".chart{width:100%;height:460px;}button{padding:6px 12px;cursor:pointer;}</style></head><body>"
         f"<h2>{escape(title)}</h2>"
         + cov_table_html

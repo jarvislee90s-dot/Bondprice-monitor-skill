@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import openpyxl
 
-from bondmon.models import MissingItem
+from bondmon.models import MissingItem, Snapshot
 from bondmon.render.excel import write_workbook
 from bondmon.render.html import render_dashboard
 from bondmon.render.markdown import render_alerts, render_summary
@@ -47,3 +47,31 @@ def test_markdown_and_html_outputs():
     assert "echarts" in html and "导出 PNG" in html and "chart_258315_SH" in html and "none" in html
     assert '"name": "中债净价", "type": "bar"' in html
     assert "什么情况不缺" in html
+
+
+def test_render_v21_none_bp_fix_spread_outlier_summary_and_excel_details(tmp_path):
+    rows = [
+        {"security_id": "258315.SH", "sec_short_name": "25枣庄01", "trade_date": "2026-12-10", "cb_yield": 2.20, "cb_net_price": 102.4, "cs_yield": 2.21, "spider_yield": None, "cfets_yield": 2.22, "spread_gov_bp": 95.5, "trade_net_price": 95.0, "trade_yield": 5.80, "trade_volume": 3, "is_outlier": True, "outlier_note": "疑似离群成交（偏离中债估值 360.0 bp），建议逐笔核实"}
+    ]
+    sums = [{"security_id": "258315.SH", "sec_short_name": "25枣庄01", "first_cb_yield": 2.2, "last_cb_yield": 2.2, "change_bp": 0.0, "avg_dev_cb_bp": None, "last_spread_gov_bp": 95.5, "spread_gov_change_bp": 5.0, "outlier_count": 1}]
+    html = render_dashboard(rows, sums, "v21看板", coverage_map={"258315.SH": "platform_mcp"})
+    assert "None BP" not in html
+    assert "<b>-</b> BP" in html
+    assert "95.5" in html
+    assert "离群" in html
+
+    snaps = {"258315.SH": Snapshot("258315.SH", "25枣庄01", {"cb_yield": 2.20, "spread_gov_bp": 95.5}, {"cb": "platform_mcp"}, "2026-12-10")}
+    summary_alert = render_alerts([], "测试模板", 1, "15:00", quiet_mode="summary", snapshots=snaps)
+    assert "258315.SH" in summary_alert and "95.5" in summary_alert
+
+    trig_alert = render_alerts(
+        [{"security_id": "258315.SH", "metric": "trade_yield", "value": 5.8, "op": ">", "threshold": 3.0, "notify_status": "first_trigger", "data_time": "2026-12-10", "source": "trade:platform_mcp", "outlier_note": "疑似离群成交（偏离中债估值 360.0 bp），建议逐笔核实"}],
+        "测试模板", 1, "15:00", chart_path="output/run1/alert_dashboard.html",
+    )
+    assert "疑似离群成交" in trig_alert and "alert_dashboard.html" in trig_alert
+
+    xlsx_p = tmp_path / "wb_v21.xlsx"
+    details = [{"security_id": "258315.SH", "trade_date": "2026-12-10", "trade_source": "broker", "tkn_trade_num": 2, "is_outlier": True}]
+    write_workbook(rows, sums, xlsx_p, trade_details=details)
+    wb = openpyxl.load_workbook(xlsx_p)
+    assert wb.sheetnames == ["明细", "区间统计", "成交明细(分来源)"]

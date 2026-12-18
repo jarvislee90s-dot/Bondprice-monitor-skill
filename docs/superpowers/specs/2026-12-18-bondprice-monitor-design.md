@@ -2,6 +2,7 @@
 
 > 日期：2026-12-18  
 > 修订 2026-12-18 v2：行情接口无订阅，改为估值版 + akshare 公开成交补充  
+> 修订 2026-12-18 v2.1：支持 DMaster 云端原生 MCP `--ingest` 喂数、信用利差与 v2 验收缺口修复  
 > 仓库：`E:\LLMproject\Github\Bondprice-monitor`
 
 ---
@@ -302,3 +303,48 @@ E:\LLMproject\Github\Bondprice-monitor\
 - Wind 数据源与本地 Excel 插件；
 - DM 网页账号密码登录及 Chrome CDP 采集；
 - 外部消息推送渠道（钉钉/飞书/企微等由 DM 云端定时任务平台本身负责）。
+
+---
+
+## 11. v2.1 增量设计（DMaster 云端原生 MCP 喂数 + 信用利差 + v2 验收缺口修复）
+
+### 11.1 双环境架构与 `--ingest <json>` 喂数契约
+
+- **DMaster 云端环境**：Agent 检测到平台原生挂载 MCP 工具（如 `bond_market_data_date`、`bond_realtime_quote`、`bond_valuation`、`bond_yield_spread_data`、`bond_outstanding_bonds`）时，直接调用平台 MCP 拉取全量数据并落盘至 `state/ingest/<run_id>.json`，随后传 `--ingest <path>` 给 `bondmon fetch` / `bondmon precheck` / `bondmon monitor`。云端模式无需配置个人 AppKey，不受外部 `GW-000-4006` 订阅限制。
+- **本地 / 外部环境**：不传 `--ingest` 时自动走 PythonAPI + 外部 MCP + akshare 公开补充，并通过外部 MCP 已实测有权限的 `bond-market.bond_yield_spread_data` 补齐信用利差。
+- **标准 `--ingest` JSON Schema**（5 个顶层字段均为可选数组）：
+  ```json
+  {
+    "bonds": [{"security_id": "258315.SH", "sec_short_name": "25枣庄01", "issuer_name": "..."}],
+    "valuations": [{"security_id": "258315.SH", "valuation_date": "2026-12-17", "valuation_source": 1, "valuation_type": "推荐", "valuation_yield": 2.35, "valuation_net_price": 102.1}],
+    "trades": [{"security_id": "258315.SH", "trade_date": "2026-12-17", "source": 1, "net_price": 102.2, "yield": 2.34, "closing_yte": 2.34, "closing_ytm": 4.98, "trading_num": 3, "tkn_trade_num": 2, "gvn_trade_num": 1, "trd_trade_num": 0}],
+    "realtime_quotes": [{"security_id": "258315.SH", "broker_trade_net_price": 102.2, "broker_trade_yield": 2.34, "tkn_trade_num": 2, "gvn_trade_num": 1}],
+    "spreads": [{"bond_code": "258315.SH", "spread_date": "2026-12-17", "bond_credit_spread_gov": 120.5, "bond_credit_spread_cdb": 110.2, "bond_excess_spread": 85.0}]
+  }
+  ```
+
+### 11.2 多来源成交归一化、口径对齐与离群标注（`bondmon/ingest.py`）
+
+- **成交来源映射**：`1 -> broker`（经纪商）、`2 -> cfets`（外汇交易中心）、`3 -> sse`（上交所）、`4 -> sse_fi`（上固收）、`7 -> szse`（深交所）。
+- **明细全保留**：按「券 × 日 × 来源」保留完整成交明细，包含 `net_price`、`yield`、`closing_yte`、`closing_ytm`、`trading_num`、`tkn_trade_num`、`gvn_trade_num`、`trd_trade_num`（非经纪商来源的 TKN/GVN/TRD 保持为 `None`）。
+- **含权债口径对齐**：
+  - `--basis ytm` 优先取 `closing_ytm`（回退 `yield`）；
+  - `--basis yte` 或 `recommend` 优先取 `closing_yte` 或 `yield`，杜绝行权与到期口径混用放大偏离。
+- **离群成交标注（不剔除）**：当 `|trade_yield - cb_yield| * 100 > 300.0`（默认阈值 `300.0` bp）或 `|trade_net_price - cb_net_price| > 5.0`（默认阈值 `5.0` 元）时，标记 `is_outlier=True` 与 `outlier_note="疑似离群成交（偏离中债估值 X bp），建议逐笔核实"`。看板高亮提醒、监控告警附注，绝不静默丢弃。
+- **新增覆盖等级 `platform_mcp`**：当使用 `--ingest` 或 `precheck --source-mode platform_mcp` 时，覆盖等级判定为 `platform_mcp`，放行所有成交类监控指标（含私募债 / 上固收平台券）。
+
+### 11.3 信用利差全链路支持
+
+- **外部 MCP 补齐**：`bondmon/sources/mcp.py` 新增 `yield_spread(codes, start, end)`，按 7 天窗口调用 `bond-market.bond_yield_spread_data`，映射 `bond_credit_spread_gov`（国债利差 `spread_gov_bp`）、`bond_credit_spread_cdb`（国开利差 `spread_cdb_bp`）、`bond_excess_spread`（超额利差 `excess_spread_bp`）；云端通过 `--ingest.spreads` 传入。
+- **统计与监控**：`analyze.summarize` 新增 `first_spread_gov_bp`、`last_spread_gov_bp`、`spread_gov_change_bp`、`avg_spread_gov_bp`、`last_excess_spread_bp`、`outlier_count`；`monitor.METRICS` 新增 `spread_gov_bp`、`spread_cdb_bp`、`excess_spread_bp`（均归属非成交类估值/利差指标，任意覆盖等级放行）。
+
+### 11.4 修复 v2 验收发现的 4 处缺口
+
+1. **`monitor` 完整消费模板配置**：落实 `quiet_mode`（`line` 单行心跳 / `summary` 全量快照表）、`alert_chart`（`on` 且有触发时生成离线 HTML 告警图 `output/<run_id>/alert_dashboard.html`）与模板 `outputs`。
+2. **`cli.py` 与 `README.md` 参数对齐**：`monitor` 新增 `--dedup`（`on`/`off`）、`--quiet-mode`（`line`/`summary`）、`--alert-chart`（`on`/`off`）临时覆盖参数；`README.md` 清楚区分 CLI 参数与模板配置项。
+3. **主体存续债优先按 `society_code` 查询**：`monitor` 展开模板中的 `issuers` 时优先使用已固化的 `society_code` 调用 `api.outstanding_bonds(society_code=...)`，再回退名称查询。
+4. **渲染与估值列修复**：`html.py` 修复 KPI `None BP` 显示为 `-`，新增利差 KPI 与离群点红色高亮；`fetch_history` 补齐 `cfets_yield`/`cfets_net_price` 落列；`excel.py` 新增第 3 个 Sheet「成交明细(分来源)」（含 TKN/GVN/TRD 与离群标记）。
+
+### 11.5 `SKILL.md` 双环境自动路由
+
+在 `SKILL.md` 开头增加环境判定协议：若当前对话已挂载 DM 平台 MCP 工具（可见 `bond_market_data_date`），自动走 **DMaster 云端模式**（先调平台 MCP 落盘 `--ingest`，再调用 `bondmon`，并明确提示含权债口径、TKN/GVN 仅经纪商有、离群值核实 3 项口径注意事项）；否则走 **本地模式**。
